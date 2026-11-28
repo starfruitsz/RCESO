@@ -42,7 +42,8 @@ FAULT = dict(start=2.0,
              misalign=dict(M=0.1*_FS, beta=0.01745*_FS, l=0.05, kappa=67.0),
              parallel=dict(e=1e-4*_FS, dk=1.0e5, kappa=100.0))
 t = np.arange(0.0, TEND, DT)
-TL = (0.50 * (t >= 2.0)).astype(float) * 0.637
+TLOAD = float(os.environ.get("TLOAD", "0.50"))     # 负载比例（0=空载）
+TL = (TLOAD * (t >= 2.0)).astype(float) * 0.637
 
 cfg = dict(n_ref=600.0, T=0.1, T_adapt=True, T_filt=50e-3, fci=500.0, beta3=_B3, zeta_inj=_ZE,
            Q0=0.98, tau0=20e-3, seed_i=20261018,
@@ -52,7 +53,7 @@ cfg = dict(n_ref=600.0, T=0.1, T_adapt=True, T_filt=50e-3, fci=500.0, beta3=_B3,
            eso_law="fal", eso_a=0.75, eso_delta=0.10, eso_lam=_LAM,
            b0_scale=float(os.environ.get("B0SCALE", "1.0")),
            rc_bp=5.0, b3_min=_B3, b3_max=_B3,
-           tl_fault=FAULT, J_true=9.95e-5)
+           tl_fault=FAULT, J_true=float(os.environ.get("JTRUE", "9.95e-5")))
 
 use_t = mode in ("t", "fusion")
 use_j = mode in ("j", "fusion")
@@ -126,9 +127,11 @@ miq = t1 >= 2.0
 iq1ms = float(iq1[miq].max())
 iq_raw = float(np.abs(iq[tt >= 2.0]).max())
 
+JT = float(os.environ.get("JTRUE", "9.95e-5"))
+B0_TRUE = 0.637 / (1.89e-5 * 62.832) * 1.89e-5 / JT   # = B_GAIN*J_M/J_true
 d = dict(tag=tag, mode=mode, TEND=TEND, cont=int(CONT), tau_div=TAU_DIV, btau=BTAU,
-         J_true=9.95e-5, period=PERIOD, t0=T0, b0d=True, valid=0, alpha=1.0,
-         b0e=float(b0[-1]), b0_err_pct=float(100.0 * (b0[-1] / 122.3 - 1.0)),
+         J_true=JT, b0_true=B0_TRUE, period=PERIOD, t0=T0, b0d=True, valid=0, alpha=1.0,
+         b0e=float(b0[-1]), b0_err_pct=float(100.0 * (b0[-1] / B0_TRUE - 1.0)),
          jfin=float(jh[-1]) if jh.size else 0.0,
          es_end=float(es[-1] if es.size else 0.0),
          es_mean=float(np.mean(es[m])) if es.size else 0.0,

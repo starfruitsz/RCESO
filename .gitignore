@@ -19,3 +19,9 @@ simulink/build/
 
 # MATLAB 自动保存
 *.asv
+
+# build artifacts
+**/slprj/
+# scratch scripts
+_*.py
+*.log

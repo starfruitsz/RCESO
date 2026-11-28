@@ -1,41 +1,54 @@
 function [b0out, duout] = b0_ident_m(iq, u, ge1, e1, v, w, wref)
 %#codegen
-% ä¸¤æ®µå¼é«˜é¢‘æ³¨å…¥ b0 åœ¨çº¿è¾¨è¯† â€”â€” MATLAB ç‰ˆï¼ˆé…åˆ MATLAB Function å—ï¼Œæ— éœ€ C ç¼–è¯‘å™¨ï¼‰
-% ä¸ b0_ident.c é€è¡Œç­‰ä»·ï¼šR2018b åŠä»¥åç‰ˆæœ¬å‡å¯ç”¨
-% ==================== é¡¶å±‚å¯è°ƒå‚æ•°ï¼ˆç§»æ¤æ—¶åªæ”¹è¿™é‡Œï¼‰====================
-dT     = 1e-3;      % é‡‡æ ·å‘¨æœŸ [s]
-f_inj  = 65;        % æ³¨å…¥é¢‘ç‡ [Hz]ï¼šé¡»ä¸º 5 Hz æ•´æ•°å€ï¼Œä¸”çº¦ç­‰äº 6.5 x æœºæ¢°é¢‘ç‡
-amp    = 0.05;      % æ³¨å…¥å¹…å€¼ [pu]ï¼ˆ0.05 æ—¶ burst å†²å‡»å°ï¼›ä¸Šé™ 0.25ï¼‰
-wave   = 0;         % æ³¨å…¥æ³¢å½¢ï¼š0=æ­£å¼¦ 1=æ–¹æ³¢ 2=ä¸‰è§’ï¼ˆä¸‰è€…å³°å€¼å‡ä¸º 1ï¼‰
-b0_init= 536.4;     % b0 åˆå€¼ï¼šå¿…é¡»ä¸æ§åˆ¶å™¨/ESO ç”¨çš„æ ‡ç§°ä¸€è‡´
-b0lo   = 300;       % ç¡¬ä¸‹é™ï¼ˆçº¦ 0.56Ã—æ ‡ç§°ï¼‰
-b0hi   = 900;       % ç¡¬ä¸Šé™ï¼ˆçº¦ 1.7Ã—æ ‡ç§°ï¼‰
-wo     = 500;       % è§‚æµ‹å™¨å¸¦å®½ [rad/s]ï¼Œå¿…é¡»ä¸ ESO ä¸€è‡´
-kp     = 75.36;     % è½¬é€Ÿç¯æ¯”ä¾‹å¢ç›Š
-% ---- åæ¼”ç”¨çš„å¢ç›Šç”±å¤–éƒ¨è¾“å…¥ ge1 æä¾›ï¼ˆG(e1) åœ¨å—å¤–è®¡ç®—ï¼‰----
-% ç¬¬ 3 ä¸ªå…¥å‚ ge1 å³ G(e1)ï¼šçº¿æ€§ ESO æ—¶ ge1 = e1ï¼›ç±» fal æ—¶ç”±å¤–éƒ¨ G å—ç»™å‡ºã€‚
-% ---- è¯†åˆ«ä½¿èƒ½ï¼š0 = åªæ³¨å…¥ä¸æ›´æ–° b0ï¼ˆå…³é—­è¯†åˆ«ï¼Œç”¨äºå¯¹ç…§ï¼‰----
+% Á½¶ÎÊ½¸ßÆµ×¢Èë b0 ÔÚÏß±æÊ¶£¨Ê±ĞòÖØ¹¹°æ£©
+% Óë b0_ident.c ÖğĞĞµÈ¼Û£ºR2018b ¼°ÒÔºó°æ±¾¾ù¿ÉÓÃ
+%
+% ==================== ĞÂÊ±Ğò£¨burst ÖÜÆÚ 10 s£©====================
+%   t0              : ×¢Èë¿ª
+%   t0+0.0 ~ +0.2 s : ½¨ÎÈÌ¬£¨×¢Èë£¬²»²É¼¯£©
+%   t0+0.2 ~ +1.2 s : ´°A£º×¢Èë¶Î SDFT£¨1000 ÅÄ = 65 ¸ö 65 Hz ÕûÖÜÆÚ£©
+%   t0+1.2 s        : Í£×¢Èë
+%   t0+5.0 ~ +6.0 s : ´°B£º¾²Ä¬¶Î SDFT£¨1000 ÅÄ = 65 ¸öÕûÖÜÆÚ£©
+%   t0+6.0 s        : ²î·Ö -> ¸üĞÂ b0
+%   t0+10.0 s       : ÏÂÒ» burst
+% ËµÃ÷£º
+%   1) Á½´°µÈ³¤ 1.0 s£¬ÔëÉù´ø¿íÒ»ÖÂ£¬²î·Ö¸ü¸É¾»£»
+%   2) ´°A ÔÚ×¢Èëºó 0.2 s ²Å¿ªÊ¼²É¼¯£¬±Ü¿ª×¢ÈëÆğÊ¼ÔİÌ¬£¨Ô­ÊµÏÖÔ¼ -5% Æ«²î£©£»
+%   3) ÏàÎ» ph ×ÔÓÉÔËĞĞ¡¢²»ÔÚ´°Æğµã¸´Î»£»Á½´°¶¼ÊÇÕûÊıÖÜÆÚ£¬ÌìÈ»Ïà¸É¡£
+% ==================== ¶¥²ã¿Éµ÷²ÎÊı£¨ÒÆÖ²Ê±Ö»¸ÄÕâÀï£©====================
+dT     = 1e-3;      % ²ÉÑùÖÜÆÚ [s]
+f_inj  = 65;        % ×¢ÈëÆµÂÊ [Hz]£ºĞèÂú×ã f_inj*n_win*dT ÎªÕûÊı
+amp    = 0.05;      % ×¢Èë·ùÖµ [pu]
+wave   = 0;         % ×¢Èë²¨ĞÎ£º0=ÕıÏÒ 1=·½²¨ 2=Èı½Ç£¨ÈıÕß·åÖµ¾ùÎª 1£©
+b0_init= 536.4;     % b0 ³õÖµ£º±ØĞëÓë¿ØÖÆÆ÷/ESO ÓÃµÄ±ê³ÆÒ»ÖÂ
+b0lo   = 300;       % Ó²ÏÂÏŞ£¨Ô¼ 0.56x ±ê³Æ£©
+b0hi   = 900;       % Ó²ÉÏÏŞ£¨Ô¼ 1.7x ±ê³Æ£©
+wo     = 500;       % ¹Û²âÆ÷´ø¿í [rad/s]£¬±ØĞëÓë ESO Ò»ÖÂ
+kp     = 75.36;     % ×ªËÙ»·±ÈÀıÔöÒæ£¨¾ö¶¨µÍÍ¨ tau = 50/kp£©
+% ---- Ê¶±ğÊ¹ÄÜ£º0 = ²»×¢ÈëÒ²²»¸üĞÂ£¨Õû¶Î¹Ø±Õ£©----
 upd_on  = 1;
-% ---- èµ·è·‘å»¶æ—¶ [s]ï¼šç­‰é—­ç¯è¿›å…¥ç¨³æ€åå†å¼€å§‹æ³¨å…¥ï¼ˆé¿å¼€å¯åŠ¨é¥±å’Œï¼‰----
+% ---- ÆğÅÜÑÓÊ± [s] ----
 t_start = 8.0;
-% ---- è¿è¡Œä½¿èƒ½ï¼ˆè½¬é€Ÿé—¨é™ï¼‰ï¼šw = å®æµ‹è½¬é€Ÿ, wref = å‚è€ƒè½¬é€Ÿï¼ˆä¸¤è€…å•ä½å¿…é¡»ä¸€è‡´ï¼Œå¦‚éƒ½ç”¨ rad/sï¼‰----
-% w_gate = 0    å…³é—­é—¨é™
-% w_gate = 0.3  è½¬é€Ÿä½äº 0.3*wref æ—¶ä¸å¯åŠ¨ burstï¼ˆæœ¬è½®è·³è¿‡ã€ä¸æ¶ˆè€— 24 æ¬¡é¢„ç®—ï¼‰
+% ---- ÔËĞĞÊ¹ÄÜ£ºw Óë wref µ¥Î»±ØĞëÒ»ÖÂ ----
 w_gate = 0;
-% ---- ç¨³æ€åˆ¤æ®ï¼š|w - w_lp| < w_ss*|wref| ä¸”è¿ç»­ä¿æŒ w_hold ç§’ï¼ˆ0 = å…³é—­ï¼‰----
-% w_lp æ˜¯ w çš„ä¸€é˜¶ä½é€šï¼ˆtau = 0.2 sï¼‰ï¼Œç”¨äºæ»¤æ‰æ³¨å…¥/æ•…éšœé€ æˆçš„æŠ–åŠ¨ã€‚
-% å¿…é¡»"è¿ç»­"æ»¡è¶³ï¼šæ•…éšœæ‰°åŠ¨ï¼ˆå¦‚ 10 Hzï¼‰æ¯ä¸ªè¿‡é›¶ç¬é—´éƒ½ä¼šçŸ­æš‚æ»¡è¶³åˆ¤æ®ï¼Œ
-% åªåˆ¤ç¬æ—¶ä¼šè®© burst åœ¨è¿‡é›¶ç‚¹å·å·å¯åŠ¨ï¼ˆå®æµ‹ b0 ä»ä¼šçˆ¬ï¼‰ï¼Œæ•…åŠ ä¿æŒæ—¶é—´ã€‚
-w_ss   = 0.02;      % 2% å‚è€ƒè½¬é€Ÿ
-tau_w  = 0.2;       % è½¬é€Ÿä½é€šæ—¶é—´å¸¸æ•° [s]
-w_hold = 0.1;       % éœ€è¿ç»­ä¿æŒ [s]
-% è¯´æ˜ï¼šä¸å†è®¾â€œé¦–çª—å®ˆå«â€ã€‚ä¸¥é‡å¤±é…ï¼ˆå¦‚ b0_init ä¸çœŸå€¼å·® 1 å€ä»¥ä¸Šï¼‰æ—¶ï¼Œ
-% ä»»ä½•åŸºäº b0_init çš„é¦–çª—é™å¹…éƒ½ä¼šæŠŠæ­£ç¡®çš„ä¼°è®¡æŒ¡æ‰ï¼Œä½¿è¾¨è¯†æ°¸ä¹…å¤±æ•ˆã€‚
-% ç°åªä¿ç•™ç›¸å¯¹åˆ¤æ® â‘ ï¼ˆ|Î”Ä©| > 0.25*ampï¼‰ï¼Œå®ƒä¸ä¾èµ– b0 çš„æ ‡ç§°å€¼ã€‚
-% ---- ç±»å‹ç»Ÿä¸€ï¼ˆé‡è¦ï¼‰ï¼šç›®æ ‡æœºè‹¥æŠŠè¾“å…¥å®šæˆ fiï¼ˆå®šç‚¹ï¼‰ï¼Œä¸ double æ··åˆè¿ç®—/æ¯”è¾ƒä¼šæŠ¥
-%      "In fi .* non-fi ... the non-fi must be a constant"ã€‚
-%      ä¾‹ï¼šge1*sï¼ˆge1 æ˜¯ fiã€s æ˜¯ doubleï¼‰ã€|w-wlp| < w_ss*|wref|ã€‚
-%      å…¥å£ä¸€æ¬¡æ€§å…¨è½¬ doubleï¼Œå—å†…ä»æ­¤åªæœ‰ doubleã€‚----
+% ---- ÎÈÌ¬ÅĞ¾İ£º|w - w_lp| < w_ss*|w| ÇÒÁ¬Ğø±£³Ö w_hold Ãë ----
+w_ss   = 0.02;
+tau_w  = 0.2;
+w_hold = 0.1;
+% ---- Ê±Ğò£¨ÅÄÊı£¬1 ÅÄ = 1 ms£©----
+n_inj  = 200;       % 0.2 s£º×¢Èë½¨ÎÈÌ¬£¬²»²É¼¯
+n_win  = 1000;      % 1.0 s£º²É¼¯´°³¤¶È£¨A¡¢B Á½´°ÏàÍ¬£©
+n_atB  = 5000;      % µÚ 5.0 s£º¾²Ä¬´° B ¿ªÊ¼
+n_end  = 6000;      % µÚ 6.0 s£º½áÊø²¢¸üĞÂ
+n_per  = 10000;     % ÖÜÆÚ 10 s
+% ---- ´°¿ÚÓĞĞ§ĞÔÊØÎÀ£ºK = |den|/amp ±ØĞëÂäÔÚ [k_lo, k_hi] ----
+%   K=1 ±íÊ¾µçÁ÷»·ÔÚ×¢ÈëÆµÂÊÉÏÔöÒæÎª 1£»K Æ«ÀëËµÃ÷µçÁ÷/×ªËÙÍ¨µÀ²»Ò»ÖÂ
+%   £¨ÇáÔØËÀÇø¡¢²âËÙÂË²¨¡¢½ÓÏß´íÎó¶¼»áÈÃ K Æ«Àë 1£©
+%   k_lo=0 ±íÊ¾¹Ø±Õ¸ÃÊØÎÀ
+k_lo   = 0.60;
+k_hi   = 1.60;
+% ---- ÀàĞÍÍ³Ò»£¨ÖØÒª£©£ºÄ¿±ê»úÈôÊÇ fi£¨¶¨µã£©£¬»ìºÏÔËËã»á±¨
+%      "In fi .* non-fi ... the non-fi must be a constant"
 iqd  = double(iq);
 ud   = double(u);
 ge1d = double(ge1);
@@ -43,167 +56,188 @@ e1d  = double(e1);
 vd   = double(v);
 wd   = double(w);
 wrd  = double(wref);
-% ==================== æ´¾ç”Ÿé‡ï¼ˆä¸è¦æ‰‹æ”¹ï¼‰====================
-cyc    = f_inj*dT;          % æ¯æ‹ç›¸ä½å¢é‡ [å‘¨æœŸ]
-wh     = 2*pi*f_inj;        % æ³¨å…¥è§’é¢‘ç‡ [rad/s]
-nseg   = round(0.2/dT);     % æ®µé•¿ 0.2 s å¯¹åº”çš„æ‹æ•°
-% ---- è¾¨è¯†è°ƒåº¦ ----
-warm   = 3;         % é¢„çƒ­ burst æ•°ï¼šå‰å‡ æ¬¡ä¼°è®¡ç›´æ¥é‡‡ç”¨
-nident = 24;        % è¾¨è¯† burst æ€»æ•°ï¼š24 x 5 s = 120 s
-nfrz   = 12;        % å†»ç»“æ—¶å–æœ€è¿‘ 12 æ¬¡ï¼ˆ60 sï¼‰å‡å€¼ï¼šæœ« 12 ä¸ªè¦†ç›– 60â€“120 s
-% ---- é—¨æ§ï¼šå¹³å° + é™¡é™ + è½¯åº• ----
-d1     = 0.10;      % å¹³å°åŠå®½ï¼ˆåç¦» <=10% ä¸è¡°å‡ï¼‰
-d2     = 0.20;      % é™¡é™å®½åº¦
-dmax   = 0.50;      % è½¯åº•æ‹ç‚¹ï¼ˆè¶…è¿‡åæƒé‡ä¸å†ä¸‹é™ï¼‰
-abase  = 0.30;      % åŸºå¢ç›Š alpha
-mu     = 0.35;      % åŸºçº¿æ»‘åŠ¨é€Ÿç‡
-% ä¸€è‡´æ€§æ£€æŸ¥ï¼šcyc*nseg å¿…é¡»æ˜¯æ•´æ•°ï¼Œå¦åˆ™æ®µå†…ä¸ç›¸å¹²ã€‚
-% æ³¨æ„ï¼šMATLAB Function å—é‡Œä¸èƒ½æ”¾é¡¶å±‚ error() æ–­è¨€â€”â€”ä¼šè®©å—çš„è¾“å‡ºç»´åº¦æ¨æ–­å¤±è´¥
-% ï¼ˆ"æ— æ³•æ²¿å¾ªç¯æ±‚å–ä¿¡å·ç»´åº¦"ï¼‰ï¼Œæ­¤æ£€æŸ¥åªä¿ç•™åœ¨ C ç‰ˆä¸ç§»æ¤æ–‡æ¡£é‡Œã€‚
-cyc_nseg = cyc*nseg;   % ç§»æ¤æ—¶äººå·¥ç¡®è®¤è¯¥å€¼ä¸ºæ•´æ•°ï¼ˆ65 Hz x 0.2 s = 13ï¼‰
-persistent init ph acc nacc seg active tick nxtick tstart d0 u0 q0 t0
+% ×ªËÙ±êçÛ£¨Ö±Ëã·¨ÓÃ£©£ºy = w/wref
+if abs(wrd) > 1e-9
+    yd = wd/wrd;
+else
+    yd = 0;
+end
+% ==================== ÅÉÉúÁ¿£¨²»ÒªÊÖ¸Ä£©====================
+cyc    = f_inj*dT;          % Ã¿ÅÄÏàÎ»ÔöÁ¿ [ÖÜÆÚ]
+wh     = 2*pi*f_inj;        % ×¢Èë½ÇÆµÂÊ [rad/s]
+% Ò»ÖÂĞÔ¼ì²é£¨ÒÆÖ²Ê±ÈË¹¤È·ÈÏ£©£ºf_inj*n_win*dT ±ØĞëÊÇÕûÊı
+% 65 Hz x 1000 ÅÄ x 1e-3 = 65£¬ÕûÊı£¬Âú×ã
+cyc_nseg = cyc*n_win;
+% ---- ±æÊ¶µ÷¶È ----
+warm   = 3;         % Ô¤ÈÈ burst Êı£ºÇ°¼¸´Î¹À¼ÆÖ±½Ó²ÉÓÃ
+nident = 24;        % ±æÊ¶ burst ×ÜÊı£º24 x 10 s = 240 s
+nfrz   = 12;        % ¶³½áÊ±È¡×î½ü 12 ´Î¾ùÖµ
+% ---- ÃÅ¿Ø£ºÆ½Ì¨ + ¶¸½µ + Èíµ× ----
+d1     = 0.10;
+d2     = 0.20;
+dmax   = 0.50;
+abase  = 0.30;
+mu     = 0.35;
+persistent init ph acc nacc active tick nxtick tstart dA uA qA yA
 persistent b0v goal gv base bvalid nest blast nblast nburst frozen wlp wcnt
-persistent dg_en dg_num dg_den dg_bq      % è¯Šæ–­é‡ï¼ˆä¾› b0_ident_dbg è¾“å‡ºï¼Œä¸»æ¥å£ä¸ç”¨ï¼‰
-persistent pdC sdC lpa b1 b2 bc
+persistent dg_en dg_num dg_den dg_bq
+persistent sdC lpa b1 b2 bc
 if isempty(init)
     init = 1; ph = 0;
-    acc = zeros(1,14); nacc = 0; seg = 0; active = 0;   % 11-14: SDFT(G1(e1)), SDFT(G2(e1))
-    tick = 0; nxtick = round(t_start/dT); tstart = 0;   % èµ·è·‘å»¶æ—¶åå†æ³¨å…¥
-    d0 = 0; u0 = 0; q0 = 0; t0 = 1;
+    acc = zeros(1,14); nacc = 0; active = 0;
+    tick = 0; nxtick = round(t_start/dT); tstart = 0;
+    dA = 0; uA = 0; qA = 0; yA = 0;
     b0v = b0_init; goal = b0_init; gv = 0; wlp = wd; wcnt = 0;
     dg_en = 0; dg_num = 0; dg_den = 0; dg_bq = 0;
     base = 0; bvalid = 0; nest = 0;
     blast = zeros(1,12); nblast = 0; nburst = 0; frozen = 0;
-    % ---- æ´¾ç”Ÿå¸¸é‡ï¼ˆåªç®—ä¸€æ¬¡ï¼‰----
-    b1 = 2*wo;                       % beta1 = 2*wo*kappa1ï¼Œdelta=1 æ—¶ kappa1=1
-    b2 = wo*wo;                      % beta2 = wo^2*kappa2ï¼Œdelta=1 æ—¶ kappa2=1
+    b1 = 2*wo;
+    b2 = wo*wo;
     sdC = (exp(1i*wh*dT) - 1) / dT;
-    pdC = sdC + b1 + b2/sdC;
-    bc  = b2/sdC;                    % beta2/Sdï¼ˆç²¾ç¡®åæ¼”ç”¨ï¼Œåªç®—ä¸€æ¬¡ï¼‰
-    tau = 50/kp;                     % b0 ä½é€šæ—¶é—´å¸¸æ•° = 50/kp = 0.663 sï¼ˆä¸ C ç‰ˆä¸€è‡´ï¼‰
-    lpa = 1 - exp(-dT/tau);          % ä½é€šç³»æ•°ï¼Œæ¯æ‹æ‰§è¡Œä¸€æ¬¡
+    bc  = b2/sdC;
+    tau = 50/kp;
+    lpa = 1 - exp(-dT/tau);
 end
-% ï¼ˆå‚æ•°å·²ç§»è‡³å‡½æ•°å¼€å¤´ï¼Œè§ä¸Šæ–¹â€œé¡¶å±‚å¯è°ƒå‚æ•°â€ï¼‰
-% ---- ç›¸ä½æ¨è¿› ----
+% ---- ÏàÎ»ÍÆ½ø£¨×ÔÓÉÔËĞĞ£¬²»ÔÚ´°Æğµã¸´Î»£©----
 ph = ph + cyc;
 if ph >= 1, ph = ph - 1; end
 c = cos(2*pi*ph); s = sin(2*pi*ph);
-% ---- b0 ä½é€šï¼ˆæ¯æ‹ï¼‰ ----
+% ---- ×¢Èë²¨ĞÎ£¨·åÖµ 1£©----
+if wave == 1
+    if s >= 0, wv = 1; else, wv = -1; end
+elseif wave == 2
+    a4 = ph*4;
+    if a4 < 1,        wv = a4;
+    elseif a4 < 3,    wv = 2 - a4;
+    else,             wv = a4 - 4;
+    end
+else
+    wv = s;
+end
+% ---- b0 µÍÍ¨£¨Ã¿ÅÄ£©----
 if gv ~= 0
     b0v = b0v + lpa*(goal - b0v);
     if abs(goal - b0v) <= 1e-4*abs(goal)
         b0v = goal; gv = 0;
     end
 end
-% ---- è½¬é€Ÿä½é€š + ç¨³æ€è®¡æ—¶ï¼ˆæ¯æ‹æ— æ¡ä»¶æ›´æ–°ï¼Œburst èµ·ç‚¹æ‰ä¸ä¼šè¢«äººä¸ºæ¨åï¼‰----
+% ---- ×ªËÙµÍÍ¨ + ÎÈÌ¬¼ÆÊ± ----
 wlp = wlp + (wd - wlp)*min(dT/max(tau_w, dT), 1);
-% ç›¸å¯¹è½¬é€Ÿè„‰åŠ¨ï¼šr_ss = |w-w_lp| / max(|w|,eps)ï¼Œä¸å¸¸é‡ w_ss æ¯”ã€‚
-% ç”¨ |w| ä½œåˆ†æ¯ï¼ˆè€Œä¸æ˜¯ |wref|ï¼‰ï¼šè¿™æ · w ä¸ wref å•ä½ä¸ä¸€è‡´æ—¶åˆ¤æ®ä¾ç„¶æˆç«‹ã€‚
 if abs(wd) > 1e-6
     r_ss = abs(wd - wlp)/abs(wd);
 else
-    r_ss = 1;                       % æ¥è¿‘é›¶é€Ÿè§†ä¸º"ä¸ç¨³æ€"ï¼Œä¸æ³¨å…¥
+    r_ss = 1;
 end
 if (w_ss > 0) && (r_ss < w_ss)
     wcnt = wcnt + 1;
 else
     wcnt = 0;
 end
-% ---- è°ƒåº¦ ----
-tick = tick + 1;                        % æ•´æ•°æ‹è®¡æ•°ï¼šä¸æ¼‚
+% ---- µ÷¶È ----
+tick = tick + 1;
 du = 0;
-% upd_on = 0ï¼šæ—¢ä¸è¾¨è¯†ä¹Ÿä¸æ³¨å…¥ï¼ˆæ•´æ®µå…³é—­ï¼‰
 if (upd_on ~= 0) && (~active) && (~frozen) && (tick >= nxtick)
-    % â‘  å¯åŠ¨åˆ¤æ®ï¼šè½¬é€Ÿå¤Ÿé«˜ï¼ˆåŒæ ·ç”¨å½’ä¸€åŒ–æ¯”å€¼ï¼Œä¸å¸¸é‡æ¯”ï¼‰
     if abs(wrd) > 1e-6
         r_w = abs(wd)/abs(wrd);
     else
         r_w = 1;
     end
-    ok_w = (w_gate <= 0) || (abs(wrd) < 1e-6) || (r_w >= w_gate);
-    % â‘¡ ç¨³æ€åˆ¤æ®ï¼šåå·®å·²åœ¨ä¸Šé¢è¿ç»­ä¿æŒ w_hold ç§’
+    ok_w  = (w_gate <= 0) || (abs(wrd) < 1e-6) || (r_w >= w_gate);
     ok_ss = (w_ss <= 0) || (wcnt >= round(w_hold/dT));
     if ok_w && ok_ss
-        active = 1; seg = 0; nacc = 0; acc(:) = 0;
-        tstart = tick;                  % å‘¨æœŸæŒ‰ burst èµ·ç‚¹è®¡
+        active = 1;
+        tick0 = tick;          % ±¾ burst Æğµã
+        tstart = tick0;
+        nacc = 0; acc(:) = 0;
     end
-    % ä¸æ»¡è¶³ï¼šæœ¬è½®è·³è¿‡ï¼Œä¸æ¶ˆè€—é¢„ç®—ï¼Œä¸‹ä¸€æ‹å†åˆ¤
 end
 if active
-    acc(1) = acc(1) + e1d*c;  acc(2) = acc(2) + e1d*s;
-    acc(3) = acc(3) + vd*c;   acc(4) = acc(4) + vd*s;
-    acc(5) = acc(5) + ud*c;   acc(6) = acc(6) + ud*s;
-    acc(7) = acc(7) + iqd*c;  acc(8) = acc(8) + iqd*s;
-    % G(e1) ç”±å¤–éƒ¨è¾“å…¥ ge1 æä¾›ï¼ˆä¸åœ¨å—å†…æ¨å¯¼ï¼‰
-    acc(11)= acc(11)+ ge1d*c;  acc(12)= acc(12)+ ge1d*s;
-    acc(13)= acc(13)+ ge1d*c;  acc(14)= acc(14)+ ge1d*s;
-    if seg == 1
-        % æ³¢å½¢ï¼ˆå³°å€¼=1ï¼Œä¸ C ç‰ˆ b0_wave_value ä¸€è‡´ï¼‰
-        if wave == 1
-            if s >= 0, wv = 1; else, wv = -1; end
-        elseif wave == 2
-            a4 = ph*4;
-            if a4 < 1,        wv = a4;
-            elseif a4 < 3,    wv = 2 - a4;
-            else,             wv = a4 - 4;
-            end
-        else
-            wv = s;
-        end
+    el = tick - tstart;        % 0 ÆğËãµÄÅÄÆ«ÒÆ
+    if el < n_inj
+        % ½×¶Î1£º×¢Èë½¨ÎÈÌ¬£¬²»²É¼¯
         du = amp*wv;
-    end
-    nacc = nacc + 1;
-    if nacc >= nseg
-        k = 2/nacc;
-        E1 = k*(acc(1) - 1i*acc(2));
-        Vc = k*(acc(3) - 1i*acc(4));
-        Uc = k*(acc(5) - 1i*acc(6));
-        Qc = k*(acc(7) - 1i*acc(8));
-        % ä»£æ•°æ’ç­‰å¼ï¼ˆåªä¾èµ–è§‚æµ‹å™¨æ–¹ç¨‹ï¼Œä¸å«ä»»ä½•çº¿æ€§åŒ–ï¼‰ï¼š
-        %   d^ = V + Sd*E1 + beta1*SDFT(G1(e1)) + (beta2/Sd)*SDFT(G2(e1))
-        % çº¿æ€§è§‚æµ‹å™¨æ—¶ G1=G2=e1ï¼Œè‡ªåŠ¨é€€åŒ–ä¸º V + (Sd+beta1+beta2/Sd)*E1
-        G1c = k*(acc(11) - 1i*acc(12));
-        G2c = k*(acc(13) - 1i*acc(14));
-        D  = Vc + sdC*E1 + b1*G1c + bc*G2c;
-        if abs(Uc) > 1e-9, T = Qc/Uc; else, T = 1; end
-        if seg == 0
-            d0 = D; u0 = Uc; q0 = Qc; t0 = T;
-            seg = 1;
-        else
-            num = (D - d0) + b0v*(Uc - u0);
-            den = Qc - q0;
-            % åˆ¤æ®â‘ ï¼šç”µæµå¿…é¡»çœŸçš„è·Ÿä¸Šäº†æ³¨å…¥ï¼ˆÎ”Ä© â‰ˆ ampï¼‰ï¼Œå¦åˆ™æœ¬çª—ä½œåºŸã€‚
-            % ç”¨ç›¸å¯¹åˆ¤æ®ï¼ˆ1e-9 é‚£ç§ç»å¯¹é˜ˆå€¼ç­‰äºæ²¡é—¨æ§›ï¼Œä¼šæŠŠå™ªå£°æ”¾å¤§æˆ b0maxï¼‰
+    elseif el < n_inj + n_win
+        % ½×¶Î2£º´°A£¨×¢Èë¶Î£©£¬²É¼¯ 1000 ÅÄ
+        du = amp*wv;
+        acc(1) = acc(1) + e1d*c;   acc(2) = acc(2) + e1d*s;
+        acc(3) = acc(3) + vd*c;    acc(4) = acc(4) + vd*s;
+        acc(5) = acc(5) + ud*c;    acc(6) = acc(6) + ud*s;
+        acc(7) = acc(7) + iqd*c;   acc(8) = acc(8) + iqd*s;
+        acc(11)= acc(11)+ ge1d*c;  acc(12)= acc(12)+ ge1d*s;
+        acc(13)= acc(13)+ ge1d*c;  acc(14)= acc(14)+ ge1d*s;
+        acc(9) = acc(9) + yd*c;    acc(10)= acc(10)+ yd*s;
+        nacc = nacc + 1;
+        if nacc >= n_win
+            kk = 2/nacc;
+            E1 = kk*(acc(1) - 1i*acc(2));
+            Vc = kk*(acc(3) - 1i*acc(4));
+            Uc = kk*(acc(5) - 1i*acc(6));
+            Qc = kk*(acc(7) - 1i*acc(8));
+            Yc = kk*(acc(9) - 1i*acc(10));
+            G1 = kk*(acc(11) - 1i*acc(12));
+            G2 = kk*(acc(13) - 1i*acc(14));
+            D  = Vc + sdC*E1 + b1*G1 + bc*G2;
+            dA = D; uA = Uc; qA = Qc; yA = Yc;
+            acc(:) = 0; nacc = 0;
+        end
+    elseif el < n_atB
+        % ½×¶Î3£ºÍ£×¢Èë£¬µÈ´ı¾²Ä¬´°
+        du = 0;
+    elseif el < n_atB + n_win
+        % ½×¶Î4£º´°B£¨¾²Ä¬¶Î£©£¬²É¼¯ 1000 ÅÄ
+        du = 0;
+        acc(1) = acc(1) + e1d*c;   acc(2) = acc(2) + e1d*s;
+        acc(3) = acc(3) + vd*c;    acc(4) = acc(4) + vd*s;
+        acc(5) = acc(5) + ud*c;    acc(6) = acc(6) + ud*s;
+        acc(7) = acc(7) + iqd*c;   acc(8) = acc(8) + iqd*s;
+        acc(11)= acc(11)+ ge1d*c;  acc(12)= acc(12)+ ge1d*s;
+        acc(13)= acc(13)+ ge1d*c;  acc(14)= acc(14)+ ge1d*s;
+        acc(9) = acc(9) + yd*c;    acc(10)= acc(10)+ yd*s;
+        nacc = nacc + 1;
+        if nacc >= n_win
+            kk = 2/nacc;
+            E1 = kk*(acc(1) - 1i*acc(2));
+            Vc = kk*(acc(3) - 1i*acc(4));
+            Uc = kk*(acc(5) - 1i*acc(6));
+            Qc = kk*(acc(7) - 1i*acc(8));
+            Yc = kk*(acc(9) - 1i*acc(10));
+            G1 = kk*(acc(11) - 1i*acc(12));
+            G2 = kk*(acc(13) - 1i*acc(14));
+            D  = Vc + sdC*E1 + b1*G1 + bc*G2;
+            num = (dA - D) + b0v*(uA - Uc);
+            den = qA - Qc;
+            % Ö±Ëã·¨·Ö×Ó£ºb = |Sd*dY| / |dI|£¨²»ÒÀÀµ ESO/ÖØ½¨£¬²»»á×Ô³Ë£©
+            num_dir = sdC*(yA - Yc);
+            dg_en = abs(E1); dg_num = abs(num); dg_den = abs(den); dg_bq = 0;
+            % ÊØÎÀ1£ºµçÁ÷±ØĞëÕæµÄ¸úÉÏ×¢Èë£¨Ïà¶ÔÅĞ¾İ£©
+            % ÊØÎÀ2£ºK = |den|/amp ±ØĞë½Ó½ü 1£¨Í¨µÀÒ»ÖÂĞÔ£©
             if abs(den) > 0.25*amp
-                bq = abs(num/den);              % å–æ¨¡é•¿ï¼šå¯¹ç›¸ä½è¯¯å·®å…ç–«
+                % Ö±Ëã·¨³öÖµ£»·´ÑİÖµĞ´Èë dg_bq ¹©Õï¶Ï¶ÔÕÕ
+                bq = abs(num_dir/den);
                 bq = min(max(bq, b0lo), b0hi);
+                dg_bq = min(abs(num/den), 1e6);
             else
-                bq = 0;                         % 0 = æœ¬çª—æ— æ•ˆï¼Œä¸‹é¢è·³è¿‡æ‰€æœ‰æ›´æ–°
+                bq = 0;
             end
-            dg_en  = abs(E1);  dg_num = abs(num);  dg_den = abs(den);  dg_bq = bq;
             if bq > 0
-                if upd_on == 0
-                    % è¯†åˆ«å…³é—­ï¼šåªç®— bqï¼Œä¸æ›´æ–° b0ï¼ˆb0 åœåœ¨ b0_initï¼‰
-                elseif ~bvalid
-                    base = bq; bvalid = 1; goal = bq; gv = 1; nest = 1;   % ç»ä½é€š
+                if ~bvalid
+                    base = bq; bvalid = 1; goal = bq; gv = 1; nest = 1;
                 elseif nest < warm
-                    base = bq; goal = bq; gv = 1; nest = nest + 1;        % ç»ä½é€š
+                    base = bq; goal = bq; gv = 1; nest = nest + 1;
                 else
                     dd = abs(bq - base)/max(abs(base),1e-9);
                     if dd <= d1
-                        w = 1;
+                        wgt = 1;
                     elseif dd <= dmax
-                        w = exp(-(dd - d1)/max(d2,1e-9));
+                        wgt = exp(-(dd - d1)/max(d2,1e-9));
                     else
-                        w = exp(-(dmax - d1)/max(d2,1e-9));
+                        wgt = exp(-(dmax - d1)/max(d2,1e-9));
                     end
-                    goal = b0v + abase*w*(bq - b0v); gv = 1;
+                    goal = b0v + abase*wgt*(bq - b0v); gv = 1;
                     base = base + mu*(bq - base);
                     nest = nest + 1;
                 end
-                if upd_on == 0
-                    % è¯†åˆ«å…³é—­ï¼šä¸è®°å½•ã€ä¸å†»ç»“
-                elseif nblast < nfrz
+                if nblast < nfrz
                     nblast = nblast + 1; blast(nblast) = bq;
                 else
                     blast(1:nfrz-1) = blast(2:nfrz); blast(nfrz) = bq;
@@ -211,24 +245,33 @@ if active
             end
             active = 0;
             nburst = nburst + 1;
-            if (upd_on ~= 0) && (nburst >= nident)
-                % å†»ç»“ï¼šæœ« nfrz ä¸ª burst çš„å‡å€¼
-                % æ³¨æ„ï¼šè¿™é‡Œä¸èƒ½ç”¨ blast(1:max(nblast,1))â€”â€”ERT ä»£ç ç”Ÿæˆä¼šæŠŠåŠ¨æ€ä¸Šç•Œ
-                % å½“æˆå˜é•¿åˆ‡ç‰‡è€ŒæŠ¥é”™ï¼ˆ"Variable-size arrays are currently disabled"ï¼‰ã€‚
-                % æ”¹æˆå®šé•¿æ•°ç»„ + åŠ¨æ€å¾ªç¯ä¸Šç•Œï¼Œä»£ç ç”Ÿæˆå™¨å¯æ¥å—ã€‚
+            if nburst >= nident
+                % ¶³½á£ºÄ© nfrz ¸öÓĞĞ§´°¾ùÖµ
+                % ×¢Òâ£º²»ÄÜÓÃ¶¯Ì¬ÉÏ½çÇĞÆ¬£¨ERT »á±¨±ä³¤Êı×é£©
                 nf = nblast;
-                if nf < 1, nf = 1; end
-                bs = 0;
-                for i = 1:nf
-                    bs = bs + blast(i);
+                if nf >= 1
+                    bs = 0;
+                    for i = 1:nf
+                        bs = bs + blast(i);
+                    end
+                    b0v = bs/nf;
+                    goal = b0v; gv = 0; frozen = 1;
+                    nxtick = tick + round(3600/dT);
+                else
+                    % È«²¿´°¿ÚÎŞĞ§£º±£³ÖÏÖÖµ£¬²»Ğ´ 0£¬60 s ºóÔÙÊÔ
+                    b0v = min(max(b0v, b0lo), b0hi);
+                    nburst = 0;
+                    nxtick = tick + round(60/dT);
                 end
-                b0v = bs / nf;
-                goal = b0v; gv = 0; frozen = 1; nxtick = tick + round(3600/dT);
             else
-                nxtick = tstart + round(5/dT);        % 5 s èµ·ç‚¹å‘¨æœŸ
+                nxtick = tstart + n_per;
             end
-            seg = 0;
+            acc(:) = 0; nacc = 0;
         end
+    else
+        % ³¬Ê±±£»¤
+        active = 0;
+        nxtick = tstart + n_per;
         acc(:) = 0; nacc = 0;
     end
 end
