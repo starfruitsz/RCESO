@@ -1,5 +1,8 @@
 function [b0out, duout] = b0_ident_m6_lite(iq, u, ge1, e1, v, w, wref)
 %#codegen
+% 【重要】本块不做任何标幺化/归一化：
+%   u、iq、w 三个输入一律按原始值使用，不除以 IBASE、wref 或任何常数。
+%   唯一的比值是 r_ss = |w-wlp|/|w|，用于稳态判据，是同一信号自身的相对量。
 % b0 在线辨识 —— 四波零和权重版（RAM 最小）
 %
 % 原理：M_k = b*A_k*K + f（f 为模长恒定的复相量）
@@ -24,7 +27,6 @@ b0hi   = 80000;
 kp     = 75.36;
 upd_on = 1;
 t_start= 8.0;
-w_gate = 0;
 w_ss   = 0.02;
 tau_w  = 0.2;
 w_hold = 0.1;
@@ -47,7 +49,6 @@ nident = 6;       % 6 次更新（每次 10 s）
 % ---- 类型统一 ----
 iqd  = double(iq);
 wd   = double(w);
-wrd  = double(wref);
 yd   = wd;
 persistent init ph acc nacc active tick nxtick tstart el
 persistent b0v goal gv base bvalid nest blast nblast nburst frozen wlp wcnt

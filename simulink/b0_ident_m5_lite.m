@@ -1,5 +1,8 @@
 function [b0out, duout] = b0_ident_m5_lite(iq, u, ge1, e1, v, w, wref)
 %#codegen
+% 【重要】本块不做任何标幺化/归一化：
+%   u、iq、w 三个输入一律按原始值使用，不除以 IBASE、wref 或任何常数。
+%   唯一的比值是 r_ss = |w-wlp|/|w|，用于稳态判据，是同一信号自身的相对量。
 % b0 在线辨识 —— 双幅值差分版（RAM 精简）
 %
 % 原理：同一 burst 内用两个不同幅值注入，背景干扰与幅值无关，差分即消掉：
@@ -29,7 +32,6 @@ b0hi   = 900;
 kp     = 75.36;
 upd_on = 1;
 t_start= 8.0;
-w_gate = 0;
 w_ss   = 0.02;
 tau_w  = 0.2;
 w_hold = 0.1;
@@ -53,12 +55,7 @@ abase  = 0.30;
 mu     = 0.35;
 % ---- 类型统一 ----
 iqd  = double(iq);
-ud   = double(u);
-ge1d = double(ge1);
-e1d  = double(e1);
-vd   = double(v);
 wd   = double(w);
-wrd  = double(wref);
 % y 严格等于 w（不做任何归一化/除法）
 yd = wd;
 persistent init ph acc nacc active tick nxtick tstart el
@@ -100,14 +97,8 @@ end
 tick = tick + 1;
 du = 0;
 if (upd_on ~= 0) && (~active) && (~frozen) && (tick >= nxtick)
-    if abs(wrd) > 1e-6
-        r_w = abs(wd)/abs(wrd);
-    else
-        r_w = 1;
-    end
-    ok_w  = (w_gate <= 0) || (abs(wrd) < 1e-6) || (r_w >= w_gate);
     ok_ss = (w_ss <= 0) || (wcnt >= round(w_hold/dT));
-    if ok_w && ok_ss
+    if ok_ss
         % 注入初相随机化（黄金分割序列）
         ph = mod(0.6180339887*double(nburst + 1), 1);
         active = 1; tstart = tick;
