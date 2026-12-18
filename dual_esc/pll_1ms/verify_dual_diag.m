@@ -4,10 +4,18 @@ src=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
 m='FOC_Tadapt6_300';
 load_system(m); finish=onCleanup(@()close_system(m,0));
 rt=sfroot; ch=rt.find('-isa','Stateflow.EMChart','Path',[m '/T_adapt']);
-for mode=1:3
+modes=[1 2 3 2];
+for trial=1:4
+ mode=modes(trial);
  ch.Script=strrep(strrep(src,char(13),''),'MODE       = int32(2);',sprintf('MODE       = int32(%d);',mode));
+ % Accelerate the interval for tests only. Keep the 10 s observation window.
+ if trial==4
+  ch.Script=strrep(ch.Script,'cfg.ASSIST = true;','cfg.ASSIST = false;');
+ else
+  ch.Script=strrep(ch.Script,'cfg.RECHECK_S = single(30);','cfg.RECHECK_S = single(2);');
+ end
  fprintf('START mode %d\n',mode)
- o=sim(m,'StopTime','22');
+ o=sim(m,'StopTime','32');
  eb=o.log_b0_err_deg.Data;et=o.log_T_err_deg.Data;
  T=o.log_That.Data;Tn=o.log_Tnom.Data;b=o.log_b0hat.Data;
  assert(all(isfinite([eb et T Tn b]),'all'))
@@ -20,7 +28,12 @@ for mode=1:3
    code=et;deg=eb;assert(max(abs(T-Tn))<1e-6 && max(b)>min(b))
   end
   disp(unique(code)')
-  assert(all(code>=360 & code<=378) && any(code==365) && any(code==374 | code==376))
+  assert(all(code>=360 & code<=379) && any(code==365) && any(code==374 | code==376))
+  if trial==4
+   assert(~any(code==379))
+  else
+   assert(nnz(code==379)>=10000)
+  end
   assert(all(abs(deg)<=180 | deg==360) && any(deg~=360))
  end
  fprintf('PASS mode %d\n',mode)
