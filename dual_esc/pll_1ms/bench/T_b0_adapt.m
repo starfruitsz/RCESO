@@ -34,7 +34,10 @@ ED_T0      = single(5.0);           % 启动等待时间 (s)，避开上电瞬态
 %                              T         b0
 cfg.A1       = single([      0.020,     0.030 ]); % 基频搜索抖动幅度
 cfg.A2       = single([      0.010,     0.015 ]); % 倍频搜索抖动幅度，锁定后停用
-cfg.GAMMA    = single([     0.0005,    0.0005 ]); % T、b0 每秒最大变化率
+cfg.GAMMA    = single([     0.0005,    0.0500 ]); % T、b0 每秒最大变化率
+cfg.B_PEN_EN = true;           % 仅 b0 中心远离初值时减小步长
+cfg.B_PEN_K  = single(1.0);    % 衰减分母 1 + K * delta_b^2
+cfg.B_GMIN   = single(0.0005); % 最小速率 /s，受 GAMMA(2) 上限约束
 cfg.DT       = dT;
 cfg.DMIN     = single([     -0.100,    -0.500 ]); % delta 中心下限
 cfg.DMAX     = single([      0.100,     5.000 ]); % delta 中心上限
@@ -43,6 +46,8 @@ cfg.OUT_MAX  = single([      0.1225,    5.025 ]); % 含抖动的总输出上限
 % 调整中心或幅度后，建议总限幅给 A1+A2 留足空间，避免削顶引入谐波。
 % 总下限须大于 -1。捕获时 A1、A2 都须为正，关闭某路用 MODE。
 cfg.N        = int32(10000);      % 固定 100 块，每块 100 拍，不单独修改 N。
+cfg.ASSIST = true; % true: 倍频辅助、单频跟踪并周期复核；false: 基频和倍频始终同时注入
+cfg.RECHECK_S = single(30); % 各通道单频跟踪秒数，到期恢复倍频至少一个完整解调窗
 cfg.SEEK = true; % false 时冻结中心，仍执行注入和锁相
 cfg.CYCLES   = single([5, 3]);    % 每窗基频周期数，默认 0.5 / 0.3 Hz
 % 门限顺序为 [T b0]。b0 判向不足时仅跟踪模 180 度相位，双频保持，中心暂停。
@@ -56,7 +61,7 @@ cfg.TAN_LOST = single(3.7320508);  % tan(75度)，重新捕获
 % 信号有效时，残余角绝对值在 [60,75) 度内保持原注入模式。
 
 % 代价函数与调试观测参数（用户自行设定）
-LAM_WB     = single(0.0);           % 非谐波水床+噪声惩罚权重 lambda_wb（直接进入代价 J）
+LAM_WB     = single(0.1);           % 非谐波水床+噪声惩罚权重 lambda_wb（直接进入代价 J）
 E_REF      = single(0.01);           % 综合代价 J 归一化基准 E_ref（不影响符号梯度收敛）
 A0_REF     = single(0.5);          % J_delta 显示参考幅值（仅用于 J_delta 端口输出标定）
 
@@ -285,8 +290,9 @@ end
 
 function [Tcmd,bCmd,bErr,tErr] = dual_pll(J,Tnom,b0,mode,cfg)
 % Direct block SDFT, phase tracking every valid millisecond.
-persistent z n last
+persistent z n last timer
 if isempty(n)
+    timer=zeros(2,1,'int32');
     z=zeros(2,8,'single'); n=int32(0); last=int32(0);
 end
 j=single(J); t=single(Tnom); m=int32(0);
@@ -297,6 +303,7 @@ if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
 end
 reset=(last~=m || m==0);
 if reset
+    timer(:)=int32(0);
     z(:,2:8)=single(0); z(:,3)=single(1); n=int32(0);
     if m==1 || m==3, z(1,2)=single(1); end
     if m==2 || m==3, z(2,2)=single(1); end
@@ -312,7 +319,15 @@ if m>0
         ref(off+1:off+4)=[s;c;single(2)*s*c;c*c-s*s];
         if z(i,2)==0, continue; end
         v=z(i,1)+cfg.A1(i)*s;
-        if z(i,2)~=2, v=v+cfg.A2(i)*ref(off+3); end
+        % Positive timer counts 1X-only ticks. Negative timer fills a fresh 2X window.
+        if ~cfg.ASSIST
+            timer(i)=int32(0);
+        elseif timer(i)>=max(int32(1),int32(round(cfg.RECHECK_S/cfg.DT)))
+            timer(i)=-cfg.N;
+        end
+        if ~cfg.ASSIST || z(i,2)~=2 || timer(i)<0
+            v=v+cfg.A2(i)*ref(off+3);
+        end
         cmd(i)=min(cfg.OUT_MAX(i),max(cfg.OUT_MIN(i),v));
     end
     [fit,ready,edge]=block_sdft(j,ref,reset);
@@ -320,7 +335,26 @@ if m>0
         for i=1:2
             if z(i,2)==0, continue; end
             k=2+(i-1)*4;
-            [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,cfg,i);
+            tracking=z(i,2)==2;
+            checking=timer(i)<0;
+            localCfg=cfg;
+            localCfg.SEEK=cfg.SEEK && ~checking;
+            if ~checking || tracking
+                [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,localCfg,i);
+            else
+                phaseDeg(i)=single(360);
+            end
+            if checking
+                timer(i)=timer(i)+int32(1);
+                if timer(i)==0
+                    % Reacquire from fresh 1X/2X data; discard old quadrant only.
+                    z(i,2)=single(3); z(i,5:7)=single(0);
+                end
+            elseif cfg.ASSIST && tracking && z(i,2)==2
+                timer(i)=timer(i)+int32(1);
+            else
+                timer(i)=int32(0);
+            end
         end
     end
     n=n+int32(1);
@@ -381,12 +415,17 @@ good=dcOK && all(isfinite(v)) && a>cfg.MIN1(i)^2;
 fundOK=good;
 dual=r(2)~=2;
 confirmed=true;
-if dual
+if dual || ~cfg.ASSIST
     good=good && b>cfg.MIN2(i)^2;
     if good
         R=((X*X-Y*Y)*U+single(2)*X*Y*V)/(a*sqrt(b));
         good=isfinite(R) && abs(R)>=cfg.RMIN(i);
-        if good,r(5)=sign(R);end
+        if good
+            if ~dual && sign(R)~=r(5)
+                dual=true; r(2)=single(3); r(6:7)=single(0);
+            end
+            r(5)=sign(R);
+        end
     end
 end
 if ~good
@@ -430,7 +469,12 @@ else
     r(7)=min(single(200),r(7)+single(1));
     if r(7)>=200
         % Compensated single-precision addition, discard residual at limits.
-        inc=-cfg.GAMMA(i)*cfg.DT*r(6)-r(8);
+        rate=cfg.GAMMA(i);
+        direction=-r(6);
+        if i==2 && cfg.B_PEN_EN && r(1)*direction>0
+            rate=max(min(rate,cfg.B_GMIN),rate/(single(1)+cfg.B_PEN_K*r(1)*r(1)));
+        end
+        inc=rate*cfg.DT*direction-r(8);
         candidate=r(1)+inc;
         r(8)=(candidate-r(1))-inc;
         if candidate>=cfg.DMAX(i) || candidate<=cfg.DMIN(i),r(8)=single(0);end

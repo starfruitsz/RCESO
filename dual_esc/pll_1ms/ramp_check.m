@@ -1,6 +1,7 @@
 function ramp_check
 cfg.A1=single([.02 .03]);cfg.A2=cfg.A1/2;cfg.DMIN=single([-.1 -.5]);cfg.DMAX=single([.1 5]);cfg.OUT_MIN=single([-.13 -.55]);cfg.OUT_MAX=single([.13 5.05]);cfg.GAMMA=single([.0005 .0005]);cfg.DT=single(.001);cfg.MU=single(.001);
-cfg.N=int32(10000);cfg.CYCLES=single([5 3]);cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
+cfg.B_PEN_EN=true;cfg.B_PEN_K=single(1);cfg.B_GMIN=single(.0005);
+cfg.N=int32(10000);cfg.CYCLES=single([5 3]);cfg.ASSIST=true;cfg.RECHECK_S=single(30);cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
 cfg.TAN_LOCK=single(tand(30));cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.SEEK=false;
 u=zeros(26000,3);
 for k=1:26000
@@ -18,8 +19,9 @@ test_dynamic
 end
 function [Tcmd,bCmd,bErr,tErr,C0,S0] = dual_pll(J,Tnom,b0,mode,cfg)
 % Direct block SDFT, phase tracking every valid millisecond.
-persistent z n last
+persistent z n last timer
 if isempty(n)
+    timer=zeros(2,1,'int32');
     z=zeros(2,8,'single'); n=int32(0); last=int32(0);
 end
 j=single(J); t=single(Tnom); m=int32(0);
@@ -30,6 +32,7 @@ if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
 end
 reset=(last~=m || m==0);
 if reset
+    timer(:)=int32(0);
     z(:,2:8)=single(0); z(:,3)=single(1); n=int32(0);
     if m==1 || m==3, z(1,2)=single(1); end
     if m==2 || m==3, z(2,2)=single(1); end
@@ -45,7 +48,15 @@ if m>0
         ref(off+1:off+4)=[s;c;single(2)*s*c;c*c-s*s];
         if z(i,2)==0, continue; end
         v=z(i,1)+cfg.A1(i)*s;
-        if z(i,2)~=2, v=v+cfg.A2(i)*ref(off+3); end
+        % Positive timer counts 1X-only ticks. Negative timer fills a fresh 2X window.
+        if ~cfg.ASSIST
+            timer(i)=int32(0);
+        elseif timer(i)>=max(int32(1),int32(round(cfg.RECHECK_S/cfg.DT)))
+            timer(i)=-cfg.N;
+        end
+        if ~cfg.ASSIST || z(i,2)~=2 || timer(i)<0
+            v=v+cfg.A2(i)*ref(off+3);
+        end
         cmd(i)=min(cfg.OUT_MAX(i),max(cfg.OUT_MIN(i),v));
     end
     [fit,ready,edge]=block_sdft(j,ref,reset);
@@ -53,7 +64,26 @@ if m>0
         for i=1:2
             if z(i,2)==0, continue; end
             k=2+(i-1)*4;
-            [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,cfg,i);
+            tracking=z(i,2)==2;
+            checking=timer(i)<0;
+            localCfg=cfg;
+            localCfg.SEEK=cfg.SEEK && ~checking;
+            if ~checking || tracking
+                [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,localCfg,i);
+            else
+                phaseDeg(i)=single(360);
+            end
+            if checking
+                timer(i)=timer(i)+int32(1);
+                if timer(i)==0
+                    % Reacquire from fresh 1X/2X data; discard old quadrant only.
+                    z(i,2)=single(3); z(i,5:7)=single(0);
+                end
+            elseif cfg.ASSIST && tracking && z(i,2)==2
+                timer(i)=timer(i)+int32(1);
+            else
+                timer(i)=int32(0);
+            end
         end
     end
     n=n+int32(1);
@@ -114,12 +144,17 @@ good=dcOK && all(isfinite(v)) && a>cfg.MIN1(i)^2;
 fundOK=good;
 dual=r(2)~=2;
 confirmed=true;
-if dual
+if dual || ~cfg.ASSIST
     good=good && b>cfg.MIN2(i)^2;
     if good
         R=((X*X-Y*Y)*U+single(2)*X*Y*V)/(a*sqrt(b));
         good=isfinite(R) && abs(R)>=cfg.RMIN(i);
-        if good,r(5)=sign(R);end
+        if good
+            if ~dual && sign(R)~=r(5)
+                dual=true; r(2)=single(3); r(6:7)=single(0);
+            end
+            r(5)=sign(R);
+        end
     end
 end
 if ~good
@@ -163,7 +198,12 @@ else
     r(7)=min(single(200),r(7)+single(1));
     if r(7)>=200
         % Compensated single-precision addition, discard residual at limits.
-        inc=-cfg.GAMMA(i)*cfg.DT*r(6)-r(8);
+        rate=cfg.GAMMA(i);
+        direction=-r(6);
+        if i==2 && cfg.B_PEN_EN && r(1)*direction>0
+            rate=max(min(rate,cfg.B_GMIN),rate/(single(1)+cfg.B_PEN_K*r(1)*r(1)));
+        end
+        inc=rate*cfg.DT*direction-r(8);
         candidate=r(1)+inc;
         r(8)=(candidate-r(1))-inc;
         if candidate>=cfg.DMAX(i) || candidate<=cfg.DMIN(i),r(8)=single(0);end

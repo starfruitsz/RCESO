@@ -4,15 +4,16 @@ s=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
 fid=fopen('bench/T_b0_adapt.m','r');
 base=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
 tmp=tempname;mkdir(tmp);addpath(tmp);cleanup=onCleanup(@()finish_check(tmp));
-for i=1:3
- names={'diag_two','base_two','base_three'};
+for i=1:4
+ names={'diag_two','base_two','base_three','diag_three'};
  src=base;
  if i==1,src=s;elseif i==2,src=strrep(base,'MODE       = int32(3);','MODE       = int32(2);');end
+ if i==4,src=strrep(s,'MODE       = int32(2);','MODE       = int32(3);');end
  fid=fopen(fullfile(tmp,[names{i} '.m']),'w');fwrite(fid,unicode2native(strrep(src,'= T_b0_adapt(',['= ' names{i} '(']),'GBK'));fclose(fid);
 end
 rehash
 for test=1:2
- clear diag_two base_two base_three
+ clear diag_two base_two base_three diag_three
  A=zeros(22000,3);
  for k=1:22000
   p=2*pi*(k-5001)/10000;
@@ -21,7 +22,9 @@ for test=1:2
   [t,~,eb,~,~,b,code]=diag_two(y,200000,.2,5);
   [t1,~,eb1,~,~,b1,e1]=base_two(y,200000,.2,5);
   [~,~,eb3,~,~,b3,~]=base_three(y,200000,.2,5);
-  assert(t==t1 && abs(t-.2)<1e-6 && b==b1 && b==b3 && e1==360 && eb==eb1 && eb==eb3)
+  [~,~,eb4,~,~,b4,~]=diag_three(y,200000,.2,5);
+  assert(eb4==eb3 && b4==b3)
+  assert(t==t1 && abs(t-.2)<1e-6 && b==b1 && e1==360 && eb==eb1 && isfinite(b3) && isfinite(eb3))
   A(k,:)=[code eb b];
  end
  disp(unique(A(:,1))')
@@ -32,7 +35,7 @@ end
 fid=fopen(fullfile(tmp,'gate_status.m'),'w');
 src=s(strfind(s,'function [r,deg,statusCode]=pll_tick'):end);
 fwrite(fid,unicode2native(strrep(src,'=pll_tick(','=gate_status('),'GBK'));fclose(fid);rehash
-cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
+cfg.ASSIST=true;cfg.RECHECK_S=single(30);cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
 v=single([0 0 0 0; .001 0 0 0;.1 0 .001 0;.1 0 0 .1]);
 cfg.MU=single(.001);cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.TAN_LOCK=single(tand(30));cfg.SEEK=true;
 for i=1:4
@@ -44,10 +47,10 @@ assert(c==378)
 disp('DIAG_PASS')
 end
 function finish_check(tmp)
-clear diag_two base_two base_three
+clear diag_two base_two base_three diag_three
 clear gate_status
 rmpath(tmp)
 if exist(fullfile(tmp,'gate_status.m'),'file'),delete(fullfile(tmp,'gate_status.m'));end
-for f={'diag_two.m','base_two.m','base_three.m'},delete(fullfile(tmp,f{1}));end
+for f={'diag_two.m','base_two.m','base_three.m','diag_three.m'},delete(fullfile(tmp,f{1}));end
 rmdir(tmp)
 end
