@@ -1,0 +1,53 @@
+function mode2_check
+fid=fopen('mode2_diag/T_b0_adapt.m','r');
+s=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
+fid=fopen('bench/T_b0_adapt.m','r');
+base=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
+tmp=tempname;mkdir(tmp);addpath(tmp);cleanup=onCleanup(@()finish_check(tmp));
+for i=1:3
+ names={'diag_two','base_two','base_three'};
+ src=base;
+ if i==1,src=s;elseif i==2,src=strrep(base,'MODE       = int32(3);','MODE       = int32(2);');end
+ fid=fopen(fullfile(tmp,[names{i} '.m']),'w');fwrite(fid,unicode2native(strrep(src,'= T_b0_adapt(',['= ' names{i} '(']),'GBK'));fclose(fid);
+end
+rehash
+for test=1:2
+ clear diag_two base_two base_three
+ A=zeros(22000,3);
+ for k=1:22000
+  p=2*pi*(k-5001)/10000;
+  y=300+4*sin(2*pi*k/200)*sqrt(1+.15*(sin(3*p)+sin(6*p)));
+  if test==2,y=300;end
+  [t,~,eb,~,~,b,code]=diag_two(y,200000,.2,5);
+  [t1,~,eb1,~,~,b1,e1]=base_two(y,200000,.2,5);
+  [~,~,eb3,~,~,b3,~]=base_three(y,200000,.2,5);
+  assert(t==t1 && abs(t-.2)<1e-6 && b==b1 && b==b3 && e1==360 && eb==eb1 && eb==eb3)
+  A(k,:)=[code eb b];
+ end
+ disp(unique(A(:,1))')
+ assert(all(A(5001:14999,1)==365))
+ if test==1,assert(any(A(:,1)==377) && max(conv(double(A(:,1)==374 | A(:,1)==376),ones(500,1)))==500);else,assert(all(A(15000:end,2)==360));end
+end
+[~,~,~,~,~,~,code]=diag_two(0,200000,.2,5);assert(code==361)
+fid=fopen(fullfile(tmp,'gate_status.m'),'w');
+src=s(strfind(s,'function [r,deg,statusCode]=pll_tick'):end);
+fwrite(fid,unicode2native(strrep(src,'=pll_tick(','=gate_status('),'GBK'));fclose(fid);rehash
+cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
+v=single([0 0 0 0; .001 0 0 0;.1 0 .001 0;.1 0 0 .1]);
+cfg.MU=single(.001);cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.TAN_LOCK=single(tand(30));cfg.SEEK=true;
+for i=1:4
+ [~,deg,c]=gate_status(single([0 1 1 0 0 0 0 0]),v(i,:)',single(i>1),false,cfg,2);
+ assert((deg==360)==(i<=2) && c==365+i)
+end
+[~,~,c]=gate_status(single([0 2 1 0 1 0 0 0]),single([0;.1;0;0]),single(1),false,cfg,2);
+assert(c==378)
+disp('DIAG_PASS')
+end
+function finish_check(tmp)
+clear diag_two base_two base_three
+clear gate_status
+rmpath(tmp)
+if exist(fullfile(tmp,'gate_status.m'),'file'),delete(fullfile(tmp,'gate_status.m'));end
+for f={'diag_two.m','base_two.m','base_three.m'},delete(fullfile(tmp,f{1}));end
+rmdir(tmp)
+end

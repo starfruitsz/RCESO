@@ -8,6 +8,12 @@
 
 [Agent 协作指南](AGENTS.md) · [历史交接示例（2026-11-14）](交接_2026-11-14.md)
 
+## 当前 T 与 b₀ 自适应版本
+
+- [1 ms 算法与仿真说明](dual_esc/pll_1ms/README.md) · [统一诊断源码](dual_esc/pll_1ms/dual_diag/T_b0_adapt.m) · [状态码及 SCI 映射](dual_esc/pll_1ms/dual_diag/README.md)
+- 诊断版使用 GBK 编码，默认 MODE=2。MODE=1 调试 T，MODE=2 调试 b₀，MODE=3 同时输出两路角度。各版本参数有差异，板端使用前请核对。
+- 在 MATLAB R2023b 中进入 `dual_esc/pll_1ms`，运行 `run_sliding`、`verify_all` 和 `verify_dual_diag`。两个 SLX 文件供离线仿真使用。
+
 ## 交付物
 
 | 类别 | 文件 |

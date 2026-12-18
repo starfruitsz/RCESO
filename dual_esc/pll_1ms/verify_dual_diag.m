@@ -1,0 +1,28 @@
+function verify_dual_diag
+fid=fopen('dual_diag/T_b0_adapt.m','r');
+src=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
+m='FOC_Tadapt6_300';
+load_system(m); finish=onCleanup(@()close_system(m,0));
+rt=sfroot; ch=rt.find('-isa','Stateflow.EMChart','Path',[m '/T_adapt']);
+for mode=1:3
+ ch.Script=strrep(strrep(src,char(13),''),'MODE       = int32(2);',sprintf('MODE       = int32(%d);',mode));
+ fprintf('START mode %d\n',mode)
+ o=sim(m,'StopTime','22');
+ eb=o.log_b0_err_deg.Data;et=o.log_T_err_deg.Data;
+ T=o.log_That.Data;Tn=o.log_Tnom.Data;b=o.log_b0hat.Data;
+ assert(all(isfinite([eb et T Tn b]),'all'))
+ if mode==3
+  assert(all(eb<=360 & et<=360) && any(eb~=360 & et~=360))
+ else
+  if mode==1
+   code=eb;deg=et;assert(max(b)-min(b)<1e-6 && max(abs(T-Tn))>1e-6)
+  else
+   code=et;deg=eb;assert(max(abs(T-Tn))<1e-6 && max(b)>min(b))
+  end
+  disp(unique(code)')
+  assert(all(code>=360 & code<=378) && any(code==365) && any(code==374 | code==376))
+  assert(all(abs(deg)<=180 | deg==360) && any(deg~=360))
+ end
+ fprintf('PASS mode %d\n',mode)
+end
+end
