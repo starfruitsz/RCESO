@@ -140,7 +140,7 @@ if isempty(n)
 end
 j=single(J); t=single(Tnom); m=int32(0);
 if mode==1 || mode==2 || mode==3, m=int32(mode); end
-if mode==-1, z(:)=single(0); end
+if mode==-1, z(1,1)=single(0); end % Reset only the T center on invalid speed.
 if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
     m=int32(0);
 end

@@ -33,7 +33,13 @@ chg=[0;sum(abs(diff(D(:,2:3))),2)];
 assert(~any(chg(mask)))
 dj=[0;diff(D(:,8))];assert(~any(dj(D(:,5)>0)))
 [~,~,eb,~,~,b,et,d]=gate_probe(0,200000,.2,5);
-assert(d(1)==0 && ~d(4) && b==200000 && eb==360 && et==360)
+assert(d(1)==0 && ~d(4) && eb==360 && et==360)
+assert(d(2)==0 && d(3)==D(end,3) && d(3)~=0)
+assert(b==200000*double(single(1)+single(d(3))))
+for speed=[0 NaN 300]
+ [~,~,~,~,~,held,~,state]=gate_probe(speed,200000,.2,5);
+ assert(held==b && state(3)==d(3))
+end
 fprintf('GATE_PASS: refill %d ticks, speed guard %d ticks, ready %d continuous ticks, center changes %d\n',sum(D(15001:end,5)),sum(D(15001:end,6)),sum(D(:,4)),nnz(chg));
 end
 function remove_probe(tmp)

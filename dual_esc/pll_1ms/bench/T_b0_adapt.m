@@ -1,7 +1,7 @@
 function [T_hat, beta3_hat, b0_err_deg, J_delta, J_equ, b0hat, T_err_deg] = T_b0_adapt(y, b0, T, beta3)
 %#codegen
 % 1 ms RCESO 双参数自适应。第3、7口分别为 b0、T 有符号相位误差（度）。
-% 输入1 y 为测量转速。y=0 时复位寻优并直通 T、b0，正反转均可启动。
+% 输入1 y 为测量转速。零速或非有限时直通 T，保留 b0 寻优中心并暂停注入。
 % 输入2 b0 接固定正标称增益，不得接旧 v 或回接 b0hat。
 % 输入3 T 为独立标称机械周期(s)，输入4 beta3 为重复通道增益。
 % 输出6 b0hat = b0*(1+delta_b)，包含探索。启动等待及关闭时直通。
@@ -280,7 +280,6 @@ if EN_ADAPT ~= 0
     [T_hat,b0hat,b0_err_deg,T_err_deg] = dual_pll(j_hold,T,b0,runmode,cfg);
     if ~y_on
         T_hat = double(T);
-        b0hat = double(b0);
     end
 end
 beta3_hat = double(b3_s);
@@ -297,7 +296,7 @@ if isempty(n)
 end
 j=single(J); t=single(Tnom); m=int32(0);
 if mode==1 || mode==2 || mode==3, m=int32(mode); end
-if mode==-1, z(:)=single(0); end
+if mode==-1, z(1,1)=single(0); end % Reset only the T center on invalid speed.
 if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
     m=int32(0);
 end
