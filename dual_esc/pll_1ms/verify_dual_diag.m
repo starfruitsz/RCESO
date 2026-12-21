@@ -1,6 +1,13 @@
-function verify_dual_diag
+function verify_dual_diag(useRecursive)
 fid=fopen('dual_diag/T_b0_adapt.m','r');
 src=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
+if nargin==1
+ assert(islogical(useRecursive) && isscalar(useRecursive))
+ value='false';
+ if useRecursive,value='true';end
+ src=regexprep(src,'cfg\.REF_RECURSIVE = (true|false);',['cfg.REF_RECURSIVE = ' value ';']);
+end
+src=legacy_model_script(src);
 m='FOC_Tadapt6_300';
 load_system(m); finish=onCleanup(@()close_system(m,0));
 rt=sfroot; ch=rt.find('-isa','Stateflow.EMChart','Path',[m '/T_adapt']);
@@ -10,9 +17,8 @@ for trial=1:4
  ch.Script=strrep(strrep(src,char(13),''),'MODE       = int32(2);',sprintf('MODE       = int32(%d);',mode));
  % Accelerate the interval for tests only. Keep the 10 s observation window.
  if trial==4
-  ch.Script=strrep(ch.Script,'cfg.ASSIST = true;','cfg.ASSIST = false;');
- else
-  ch.Script=strrep(ch.Script,'cfg.RECHECK_S = single(30);','cfg.RECHECK_S = single(2);');
+  ch.Script=strrep(ch.Script,'cfg.ASSIST = false;','cfg.ASSIST = true;');
+  ch.Script=strrep(ch.Script,'params.RECHECK_S = single(30);','params.RECHECK_S = single(2);');
  end
  fprintf('START mode %d\n',mode)
  o=sim(m,'StopTime','32');
@@ -30,9 +36,9 @@ for trial=1:4
   disp(unique(code)')
   assert(all(code>=360 & code<=379) && any(code==365) && any(code==374 | code==376))
   if trial==4
-   assert(~any(code==379))
-  else
    assert(nnz(code==379)>=10000)
+  else
+   assert(~any(code==378 | code==379))
   end
   assert(all(abs(deg)<=180 | deg==360) && any(deg~=360))
  end

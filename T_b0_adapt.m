@@ -1,25 +1,24 @@
-function [T_hat, beta3_hat, b0_err_deg, J_delta, J_equ, b0hat, T_err_deg] = T_b0_adapt(y, b0, T, beta3)
+function [T_hat, b0_err_deg, J_delta, J_equ, b0hat, T_err_deg] = T_b0_adapt(y, b0, T)
 %#codegen
-% 1 ms RCESO 双参数自适应。第3、7口分别为 b0、T 有符号相位误差（度）。
+% 1 ms RCESO 双参数自适应。第2、6口分别为 b0、T 有符号相位误差（度）。
 % 输入1 y 为测量转速。零速或非有限时直通 T，保留 b0 寻优中心并暂停注入。
 % 输入2 b0 接固定正标称增益，不得接旧 v 或回接 b0hat。
-% 输入3 T 为独立标称机械周期(s)，输入4 beta3 为重复通道增益。
-% 输出6 b0hat = b0*(1+delta_b)，包含探索。启动等待及关闭时直通。
+% 输入3 T 为独立标称机械周期(s)。
+% 输出5 b0hat = b0*(1+delta_b)，包含探索。启动等待及关闭时直通。
 % MODE=3 双参数，1 仅周期，2 仅增益，0 直通。
-% 双频捕获、单频跟踪，100 ms 滑块，满窗后每 1 ms 更新相量和锁相角。
+% 默认持续双频注入，PLL 仅补偿相位，解调及寻优每 1 ms 更新。
 % 切窗或换速只冻结寻优中心，保留注入和锁相历史。切窗补齐前沿用上次有效代价。
 %   输出（全 double，直接匹配 Simulink / ESO2 链路及 Scope 调试）：
 %     T_hat     : 自适应修正后的重复周期 T*(1 + delta) (s)
-%     beta3_hat : 直通输出 beta3（预留端口兼容）
-%     有效角度每毫秒刷新，范围 [-180,180]，360 表示无有效估计。
+%     Phase: [-180,180] deg, 360 invalid. Valid display: 1 ms or staggered 10 ms.
 %     J_delta   : 1x/2x 主要谐波指标 (A1^2 + A2^2)/A0^2（100 ms 平滑，用于监测主谐波抑制）
-%     J_equ     : 综合代价 J 的 2.0 s 平滑版本（专供上位机/Scope 可视化查看，不进入控制环）
+%     J_equ     : smoothed weighted cost for display only (about 1 s).
 %
 % 算法结构（固定采样周期 dT = 1e-3 s，每 1 ms 实时更新）：
 %   1) SDFT + 帕塞瓦尔能量正交分解（单共享环形缓冲 sd_buf(256 single) = 1024 B）：
-%      每 1 ms O(1) 提取 1/2 次谐波能量 E12 = 2*(|S1|^2+|S2|^2)/N^2，
-%      同步用 O(1) 滑窗方差分解得全频段非谐波能量 Enon = max(Etot - E12, 0)，
-%      直接合成无滤波瞬时综合代价 J = (E12 + lam_wb*Enon)/E_ref（零附加平滑滞后），
+%      E_k = 2*|S_k|^2/N^2, k=1..5. J_delta retains the 1x/2x metric.
+%      Ewb = max(Etot - sum(E_k),0), Etot excludes DC.
+%      J_raw = (E1 + E2 + sum(lambda_k*E_k, k=3..5) + LAM_WB*Ewb)/E_REF.
 %      每周期后台精确重同步清零 32 位 single 漂移。
 
 MODE       = int32(3);
@@ -34,10 +33,10 @@ ED_T0      = single(5.0);           % 启动等待时间 (s)，避开上电瞬态
 %                              T         b0
 cfg.A1       = single([      0.020,     0.025 ]); % 基频搜索抖动幅度
 cfg.A2       = single([      0.010,     0.0125]); % 倍频搜索抖动幅度，锁定后停用
-cfg.GAMMA    = single([     0.0005,    0.0500 ]); % T、b0 每秒最大变化率
+params.GAMMA    = single([     0.0005,    0.0500 ]); % T、b0 每秒最大变化率
 cfg.B_PEN_EN = true;           % 仅 b0 中心远离初值时减小步长
 cfg.B_PEN_K  = single(1.0);    % 衰减分母 1 + K * delta_b^2
-cfg.B_GMIN   = single(0.0005); % 最小速率 /s，受 GAMMA(2) 上限约束
+params.B_GMIN   = single(0.0005); % 最小速率 /s，受 GAMMA(2) 上限约束
 cfg.DT       = dT;
 cfg.DMIN     = single([     -0.100,    -0.500 ]); % delta 中心下限
 cfg.DMAX     = single([      0.100,     5.000 ]); % delta 中心上限
@@ -46,22 +45,33 @@ cfg.OUT_MAX  = single([      0.1225,    5.025 ]); % 含抖动的总输出上限
 % 调整中心或幅度后，建议总限幅给 A1+A2 留足空间，避免削顶引入谐波。
 % 总下限须大于 -1。捕获时 A1、A2 都须为正，关闭某路用 MODE。
 cfg.N        = int32(10000);      % 固定 100 块，每块 100 拍，不单独修改 N。
-cfg.ASSIST = true; % true: 倍频辅助、单频跟踪并周期复核；false: 基频和倍频始终同时注入
-cfg.RECHECK_S = single(30); % 各通道单频跟踪秒数，到期恢复倍频至少一个完整解调窗
+cfg.ASSIST = false; % true: 倍频辅助、单频跟踪并周期复核；false: 基频和倍频始终同时注入
+params.RECHECK_S = single(30); % 各通道单频跟踪秒数，到期恢复倍频至少一个完整解调窗
 cfg.SEEK = true; % false 时冻结中心，仍执行注入和锁相
-cfg.CYCLES   = single([5, 3]);    % 每窗基频周期数，默认 0.5 / 0.3 Hz
+params.CYCLES   = single([5, 3]);    % 每窗基频周期数，默认 0.5 / 0.3 Hz
+SDFT_LUT = true; % Precompute rotation for N=20..256.
+REF_LUT = true; % Direct integer phase lookup when recursion is disabled.
+cfg.REF_RECURSIVE = false; % true overrides REF_LUT; both false: direct sin/cos
+cfg.ATAN2_APPROX = true; % true: polynomial phase output; false: direct atan2
+cfg.SQRT_OPT = true; % true: squared gate and Newton normalization; false: direct sqrt
 % 门限顺序为 [T b0]。b0 判向不足时仅跟踪模 180 度相位，双频保持，中心暂停。
-cfg.MU       = single(0.001);    % 每拍锁相步长 rad，1 ms 时对应 1 rad/s
-cfg.MIN1     = single([0.005 0.0025]);    % 归一化基频响应门限
-cfg.MIN2     = single([0.003 0.0015]);    % 归一化倍频响应门限
-cfg.RMIN     = single([0.5 0.25]);      % 归一化 R 置信门限
-cfg.TAN_LOCK = single(0.57735027); % tan(30度)，允许中心更新
+cfg.MERGE_NORM = true; % Combine AC scaling with the shared DC reciprocal
+cfg.B_PEN_10MS = true; % Hold only the outward b0 rate for ten 1 ms ticks
+cfg.SHARED_INV = true; % One DC reciprocal for both channels. false: direct division
+cfg.DISPLAY_10MS = true; % MODE=3 only: stagger display, not PLL or seeking
+cfg.PLL_10MS = false; % true: stagger PLL/angle updates; MU is per update
+cfg.PLL_ENABLE = true; % true: phase tracking, false: fixed zero-phase reference
+params.MU       = single(0.001);    % 每拍锁相步长 rad，1 ms 时对应 1 rad/s
+params.MIN1     = single([0.005 0.0025]);    % 归一化基频响应门限
+params.MIN2     = single([0.003 0.0015]);    % 归一化倍频响应门限
+params.RMIN  = single([0.5 0.25]);      % 归一化 R 置信门限
 cfg.TAN_EXIT = single(1.7320508);  % tan(60度)，关闭倍频注入
 cfg.TAN_LOST = single(3.7320508);  % tan(75度)，重新捕获
 % 信号有效时，残余角绝对值在 [60,75) 度内保持原注入模式。
 
 % 代价函数与调试观测参数（用户自行设定）
-LAM_WB     = single(0.1);           % 非谐波水床+噪声惩罚权重 lambda_wb（直接进入代价 J）
+LAM_345    = single([0.30 0.30 0.30]); % [lambda3 lambda4 lambda5], each in [0,1)
+LAM_WB     = single(0.1);              % Residual AC energy outside orders 1..5
 E_REF      = single(0.01);           % 综合代价 J 归一化基准 E_ref（不影响符号梯度收敛）
 A0_REF     = single(0.5);          % J_delta 显示参考幅值（仅用于 J_delta 端口输出标定）
 
@@ -74,19 +84,37 @@ N_MIN      = int32(20);             % 最小基波周期点数 (支持最高 3000 rpm)
 SD_G       = single(5.0);           % J_delta 显示口径系数（与历史 SVF Q=5 对齐，不进入帕塞瓦尔分解）
 SD_R       = single(0.99999);       % 轻微阻尼防 32 位浮点谐振发散
 CA2_LP     = single(0.01);          % J_delta 显示 100 ms EMA 平滑系数
-CM2_LP     = single(10.0e-4);       % J_equ 显示 2.0 s EMA 平滑系数 (1 - exp(-1e-3/2))
+CM2_LP     = single(10.0e-4);       % J_equ display EMA, approximately 1 s
 % 持久状态
 persistent inited tick
 % SDFT 共享缓冲与状态 + 帕塞瓦尔 O(1) 滑窗方差累加器
-persistent sd_buf sd_n sd_i sd_fill
-persistent s1_re s1_im s2_re s2_im
-persistent w1_c w1_s w2_c w2_s
-persistent bg1_re bg1_im bg2_re bg2_im p1_c p1_s p2_c p2_s bg_k
+persistent sd_buf sd_n sd_fill
+persistent sd_re sd_im bg_re bg_im bg_k
+persistent w1_c w1_s p1_c p1_s inv_n bin_scale
 persistent sum1 sum2 bg_s1 bg_s2
 % 可视化显示平滑状态（仅用于 J_delta 和 J_equ 输出，不进入 J 解调）
 persistent e12_disp j_equ_lp disp_init
 % 换速检测与冻结
 persistent T_lp freeze_cnt pll_started j_hold
+
+cfg.GAMMA = params.GAMMA;
+cfg.REF_LUT = REF_LUT && all(params.CYCLES>=0 & ...
+    params.CYCLES<=6 & params.CYCLES==fix(params.CYCLES));
+cfg.CYCLES = params.CYCLES;
+cfg.LUT_STEPS = uint16(params.CYCLES); % Only used for integer cycles 0..6
+cfg.RMIN = params.RMIN;
+% Cache only in interpreted MATLAB. Generated code uses compile-time values.
+persistent cachedParams
+if coder.target('MATLAB')
+    if isempty(cachedParams)
+        cachedParams = fixed_params(params.MU,params.MIN1,params.MIN2,dT, ...
+            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN);
+    end
+    cfg.K = cachedParams;
+else
+    cfg.K = coder.const(@fixed_params,params.MU,params.MIN1,params.MIN2,dT, ...
+            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN);
+end
 
 if isempty(inited)
     inited     = int32(1);
@@ -99,19 +127,14 @@ if isempty(inited)
     if n0 < N_MIN, n0 = N_MIN; end
     if n0 > N_MAX, n0 = N_MAX; end
     sd_n       = n0;
-    sd_i       = int32(1);
     sd_fill    = int32(0);
 
-    s1_re = single(0); s1_im = single(0);
-    s2_re = single(0); s2_im = single(0);
-    th1   = TWO_PI / single(sd_n);
-    w1_c  = cos(th1); w1_s = sin(th1);
-    w2_c  = cos(single(2.0) * th1); w2_s = sin(single(2.0) * th1);
-
-    bg1_re = single(0); bg1_im = single(0);
-    bg2_re = single(0); bg2_im = single(0);
+    sd_re = zeros(1,5,'single'); sd_im = sd_re;
+    bg_re = sd_re; bg_im = sd_im;
+    inv_n = single(1) / single(sd_n);
+    bin_scale = single(2) * inv_n * inv_n;
+    [w1_c,w1_s] = sdft_step(sd_n,TWO_PI,SDFT_LUT);
     p1_c = single(1); p1_s = single(0);
-    p2_c = single(1); p2_s = single(0);
     bg_k = int32(0);
 
     sum1  = single(0); sum2  = single(0);
@@ -131,7 +154,6 @@ y_s = single(y);
 y_on = isfinite(y_s) && y_s ~= 0;
 if ~isfinite(y_s), y_s = single(0); end
 T_s  = single(T);
-b3_s = single(beta3);
 if T_s < single(0.020), T_s = single(0.020); end
 if T_s > single(0.250), T_s = single(0.250); end
 
@@ -146,60 +168,55 @@ elseif freeze_cnt > int32(0)
 end
 
 % ==================== 1. 实时 SDFT + 帕塞瓦尔全频段正交分解 ====================
-x_old = sd_buf(sd_i);
-sd_buf(sd_i) = y_s;
-sd_i = sd_i + int32(1);
-if sd_i > sd_n
-    sd_i = int32(1);
-end
-if sd_fill < sd_n
-    sd_fill = sd_fill + int32(1);
-end
-
-% O(1) 滑窗和与平方和（与 SDFT 严格共享同一窗口）
-sum1 = sum1 + y_s - x_old;
-sum2 = sum2 + y_s * y_s - x_old * x_old;
-if sum2 < single(0.0), sum2 = single(0.0); end
-
-% 主路径：O(1) 复数谐振滑动 DFT
-dx1_r = s1_re + y_s - x_old;
-dx1_i = s1_im;
-s1_re = SD_R * (w1_c * dx1_r - w1_s * dx1_i);
-s1_im = SD_R * (w1_s * dx1_r + w1_c * dx1_i);
-
-dx2_r = s2_re + y_s - x_old;
-dx2_i = s2_im;
-s2_re = SD_R * (w2_c * dx2_r - w2_s * dx2_i);
-s2_im = SD_R * (w2_s * dx2_r + w2_c * dx2_i);
-
-% 后台精确重同步累加器（每 sd_n 拍同步复位，彻底消除 single 漂移）
-bg1_re = bg1_re + y_s * p1_c;
-bg1_im = bg1_im + y_s * p1_s;
-bg2_re = bg2_re + y_s * p2_c;
-bg2_im = bg2_im + y_s * p2_s;
-bg_s1  = bg_s1  + y_s;
-bg_s2  = bg_s2  + y_s * y_s;
-
-np1_c = p1_c * w1_c + p1_s * w1_s;
-np1_s = p1_s * w1_c - p1_c * w1_s;
-p1_c  = np1_c; p1_s = np1_s;
-
-np2_c = p2_c * w2_c + p2_s * w2_s;
-np2_s = p2_s * w2_c - p2_c * w2_s;
-p2_c  = np2_c; p2_s = np2_s;
-
+% bg_k is also the ring index: both reset on each period boundary.
+% Do not read old slots until one full new period has overwritten them.
 bg_k = bg_k + int32(1);
-
-if bg_k >= sd_n
+periodEnd = bg_k >= sd_n;
+ck = p1_c; sk = p1_s;
+if sd_fill < sd_n || periodEnd
+    % Only the background DFT survives a rebuild or a period boundary.
+    sd_buf(bg_k) = y_s;
+    if sd_fill < sd_n, sd_fill = sd_fill + int32(1); end
+    for h = 1:5
+        bg_re(h) = bg_re(h) + y_s * ck;
+        bg_im(h) = bg_im(h) + y_s * sk;
+        if h < 5
+            % z^(h+1) = z^h * z, z = exp(-j*theta). No higher-order trig.
+            next_c = ck * p1_c - sk * p1_s;
+            sk = sk * p1_c + ck * p1_s;
+            ck = next_c;
+        end
+    end
+else
+    x_old = sd_buf(bg_k);
+    sd_buf(bg_k) = y_s;
+    sum1 = sum1 + y_s - x_old;
+    sum2 = sum2 + y_s * y_s - x_old * x_old;
+    if sum2 < single(0.0), sum2 = single(0.0); end
+    dy = y_s - x_old;
+    for h = 1:5
+        sd_re(h) = SD_R * (sd_re(h) + dy * ck);
+        sd_im(h) = SD_R * (sd_im(h) + dy * sk);
+        bg_re(h) = bg_re(h) + y_s * ck;
+        bg_im(h) = bg_im(h) + y_s * sk;
+        if h < 5
+            % z^(h+1) = z^h * z, z = exp(-j*theta). No higher-order trig.
+            next_c = ck * p1_c - sk * p1_s;
+            sk = sk * p1_c + ck * p1_s;
+            ck = next_c;
+        end
+    end
+end
+bg_s1 = bg_s1 + y_s;
+bg_s2 = bg_s2 + y_s * y_s;
+if periodEnd
     % 精确刷新主谐振器与帕塞瓦尔累加器
-    s1_re = bg1_re; s1_im = bg1_im;
-    s2_re = bg2_re; s2_im = bg2_im;
+    sd_re = bg_re; sd_im = bg_im;
     sum1  = bg_s1;  sum2  = bg_s2;
-    bg1_re = single(0); bg1_im = single(0);
-    bg2_re = single(0); bg2_im = single(0);
+    bg_re(:) = single(0); bg_im(:) = single(0);
     bg_s1  = single(0); bg_s2  = single(0);
     p1_c = single(1); p1_s = single(0);
-    p2_c = single(1); p2_s = single(0);
+    % Reset the fundamental phasor at each mechanical period.
     bg_k = int32(0);
 
     % 相对滞环 (>= max(4 拍, 4% 窗长)) 避免稳态转速脉动频繁切窗清零
@@ -213,42 +230,43 @@ if bg_k >= sd_n
     if n_hys < int32(4), n_hys = int32(4); end
     if dn_sd >= n_hys
         sd_n      = n_tgt;
-        sd_buf(:) = single(0);
-        sd_i      = int32(1);
         sd_fill   = int32(0);
-        s1_re = single(0); s1_im = single(0);
-        s2_re = single(0); s2_im = single(0);
-        sum1  = single(0); sum2  = single(0);
-        th1   = TWO_PI / single(sd_n);
-        w1_c  = cos(th1); w1_s = sin(th1);
-        w2_c  = cos(single(2.0) * th1); w2_s = sin(single(2.0) * th1);
+        sd_re(:) = single(0); sd_im(:) = single(0);
+        sum1 = single(0); sum2 = single(0);
+        inv_n = single(1) / single(sd_n);
+        bin_scale = single(2) * inv_n * inv_n;
+        [w1_c,w1_s] = sdft_step(sd_n,TWO_PI,SDFT_LUT);
     end
+else
+    next_c = p1_c * w1_c + p1_s * w1_s;
+    p1_s = p1_s * w1_c - p1_c * w1_s;
+    p1_c = next_c;
 end
 
-% 严格帕塞瓦尔能量分解：Etot = E12 + Enon（无滤波瞬时值，同源同量纲）
-inv_n    = single(1.0) / single(sd_n);
-y_avg   = sum1 * inv_n;
-etot_raw = sum2 * inv_n - y_avg * y_avg;
-if etot_raw < single(0.0), etot_raw = single(0.0); end
-
-e12_raw  = single(2.0) * (s1_re * s1_re + s1_im * s1_im + s2_re * s2_re + s2_im * s2_im) * (inv_n * inv_n);
-enon_raw = etot_raw - e12_raw;
-if enon_raw < single(0.0), enon_raw = single(0.0); end
-
-% 无滤波帕塞瓦尔综合代价 J（直接用于 delta 通道解调，零平滑滞后）
-e_ref_use = E_REF;
-if e_ref_use < single(1e-12), e_ref_use = single(1e-12); end
-J_raw = (e12_raw + LAM_WB * enon_raw) / e_ref_use;
-
-% 可视化观测平滑分支（仅生成 J_delta 与 J_equ 输出，不进入控制解调）
+% Total AC energy on the same mechanical window.
+% During refill neither J nor the display EMA accepts a partial window.
+J_raw = single(0);
 if sd_fill >= sd_n
+    y_avg   = sum1 * inv_n;
+    etot_raw = sum2 * inv_n - y_avg * y_avg;
+    if etot_raw < single(0.0), etot_raw = single(0.0); end
+
+    % Parseval: remove all five UNWEIGHTED energies before applying LAM_WB.
+    ek = bin_scale * (sd_re .* sd_re + sd_im .* sd_im);
+    e12_raw = ek(1) + ek(2);
+    e15_raw = e12_raw + ek(3) + ek(4) + ek(5);
+    enon_raw = max(single(0), etot_raw - e15_raw);
+    e_high = LAM_345(1)*ek(3) + LAM_345(2)*ek(4) + LAM_345(3)*ek(5);
+    J_raw = (e12_raw + e_high + LAM_WB * enon_raw) / cfg.K.eRef;
+
+    % 可视化观测平滑分支（仅生成 J_delta 与 J_equ 输出，不进入控制解调）
     if disp_init == int32(0)
         e12_disp  = e12_raw;
         j_equ_lp  = J_raw;
         disp_init = int32(1);
     else
         e12_disp = e12_disp + CA2_LP * (e12_raw - e12_disp); % 100 ms 平滑（供 J_delta 主指标显示）
-        j_equ_lp = j_equ_lp + CM2_LP * (J_raw   - j_equ_lp); % 2.0 s 平滑（供 J_equ 可视化查看）
+        j_equ_lp = j_equ_lp + CM2_LP * (J_raw - j_equ_lp);
     end
 end
 
@@ -269,7 +287,7 @@ if EN_ADAPT ~= 0
         pll_started = false;
         j_hold = single(0);
         if ~y_on, runmode = int32(-1); end
-    elseif tick > int32(round(ED_T0 / dT))
+    elseif tick > cfg.K.startTicks
         if valid_cost
             j_hold = J_raw;
             pll_started = true;
@@ -277,22 +295,29 @@ if EN_ADAPT ~= 0
         if pll_started, runmode = MODE; end
     end
     cfg.SEEK = cfg.SEEK && valid_cost && freeze_cnt == 0;
-    [T_hat,b0hat,b0_err_deg,T_err_deg] = dual_pll(j_hold,T,b0,runmode,cfg);
+    % Separate fixed-size calls: no width derived from a runtime struct.
+    if MODE==1 || MODE==2
+        [T_hat,b0hat,b0_err_deg,T_err_deg] = dual_pll(j_hold,T,b0,runmode,cfg,zeros(4,1,'single'));
+    else
+        [T_hat,b0hat,b0_err_deg,T_err_deg] = dual_pll(j_hold,T,b0,runmode,cfg,zeros(8,1,'single'));
+    end
     if ~y_on
         T_hat = double(T);
     end
 end
-beta3_hat = double(b3_s);
 J_delta   = double(J_d);
 J_equ     = double(j_equ_lp);
 end
 
-function [Tcmd,bCmd,bErr,tErr] = dual_pll(J,Tnom,b0,mode,cfg)
-% Direct block SDFT, phase tracking every valid millisecond.
-persistent z n last timer
+function [Tcmd,bCmd,bErr,tErr] = dual_pll(J,Tnom,b0,mode,cfg,ref)
+coder.inline('always');
+% Direct block SDFT, selectable phase tracking interval.
+persistent z n last timer refC refS lastDeg phaseTick
 if isempty(n)
+    lastDeg=single([360 360]); phaseTick=int32(0);
     timer=zeros(2,1,'int32');
     z=zeros(2,8,'single'); n=int32(0); last=int32(0);
+    refC=ones(1,2,'single'); refS=zeros(1,2,'single');
 end
 j=single(J); t=single(Tnom); m=int32(0);
 if mode==1 || mode==2 || mode==3, m=int32(mode); end
@@ -302,26 +327,36 @@ if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
 end
 reset=(last~=m || m==0);
 if reset
+    lastDeg(:)=single(360); phaseTick=int32(0);
     timer(:)=int32(0);
     z(:,2:8)=single(0); z(:,3)=single(1); n=int32(0);
+    refC(:)=single(1); refS(:)=single(0);
     if m==1 || m==3, z(1,2)=single(1); end
     if m==2 || m==3, z(2,2)=single(1); end
     last=m;
 end
 cmd=z(:,1); phaseDeg=single([360 360]);
 if m>0
-    phi=single(n)*single(2*pi/10000);
-    ref=zeros(8,1,'single');
+    phi=single(0);
+    if ~cfg.REF_RECURSIVE && ~cfg.REF_LUT
+        phi=single(n)*single(2*pi/10000);
+    end
     for i=1:2
-        off=(i-1)*4;
-        p=cfg.CYCLES(i)*phi; s=sin(p); c=cos(p);
-        ref(off+1:off+4)=[s;c;single(2)*s*c;c*c-s*s];
         if z(i,2)==0, continue; end
+        if numel(ref)==4, off=0; else, off=(i-1)*4; end
+        if cfg.REF_RECURSIVE
+            s=refS(i); c=refC(i);
+        elseif cfg.REF_LUT
+            [s,c]=ref_lookup(n,cfg.LUT_STEPS(i));
+        else
+            p=cfg.CYCLES(i)*phi; s=sin(p); c=cos(p);
+        end
+        ref(off+1:off+4)=[s;c;single(2)*s*c;c*c-s*s];
         v=z(i,1)+cfg.A1(i)*s;
         % Positive timer counts 1X-only ticks. Negative timer fills a fresh 2X window.
         if ~cfg.ASSIST
             timer(i)=int32(0);
-        elseif timer(i)>=max(int32(1),int32(round(cfg.RECHECK_S/cfg.DT)))
+        elseif timer(i)>=cfg.K.recheckTicks
             timer(i)=-cfg.N;
         end
         if ~cfg.ASSIST || z(i,2)~=2 || timer(i)<0
@@ -331,18 +366,32 @@ if m>0
     end
     [fit,ready,edge]=block_sdft(j,ref,reset);
     if ready
+        invDC=single(0);
+        % fit(1) stays in DC units for validation and the original floor.
+        if cfg.SHARED_INV && cfg.MERGE_NORM
+            invDC=single(.0002)/max(fit(1),single(1e-10));
+        else
+            fit(2:end)=fit(2:end)*single(.0002);
+            if cfg.SHARED_INV
+                invDC=single(1)/max(fit(1),single(1e-10));
+            end
+        end
+        % Keep ASSIST switching and loss-of-lock checks at full rate.
+        slow=cfg.PLL_10MS && cfg.PLL_ENABLE && ~cfg.ASSIST;
+        slowDisplay=slow || (m==3 && cfg.DISPLAY_10MS);
         for i=1:2
             if z(i,2)==0, continue; end
-            k=2+(i-1)*4;
+            if numel(ref)==4, k=2; else, k=2+(i-1)*4; end
             tracking=z(i,2)==2;
             checking=timer(i)<0;
-            localCfg=cfg;
-            localCfg.SEEK=cfg.SEEK && ~checking;
-            if ~checking || tracking
-                [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,localCfg,i);
-            else
-                phaseDeg(i)=single(360);
+            seek=cfg.SEEK && ~checking;
+            held=single(360);
+            if slowDisplay && phaseTick~=int32(5*(i-1))
+                held=lastDeg(i);
             end
+            % Rechecks always use full-rate phase tracking.
+            [z(i,:),phaseDeg(i)]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,cfg,i,seek,invDC,held,slow);
+            lastDeg(i)=phaseDeg(i);
             if checking
                 timer(i)=timer(i)+int32(1);
                 if timer(i)==0
@@ -355,8 +404,15 @@ if m>0
                 timer(i)=int32(0);
             end
         end
+        if slowDisplay
+            phaseTick=phaseTick+int32(1);
+            if phaseTick==10, phaseTick=int32(0); end
+        end
     end
     n=n+int32(1);
+    if cfg.REF_RECURSIVE
+        [refC,refS]=advance_ref(refC,refS,cfg.K,edge,n==cfg.N);
+    end
     if n==cfg.N,n=int32(0);end
 end
 bErr=double(phaseDeg(2)); tErr=double(phaseDeg(1));
@@ -369,8 +425,8 @@ function [fit,ready,edge]=block_sdft(j,ref,reset)
 % Intra-block interpolation expires a fraction of the oldest block.
 persistent hist col tick filled cur total rebuilt
 if isempty(col)
-    hist=zeros(9,100,'single'); col=int32(1); tick=int32(0); filled=int32(0);
-    cur=zeros(9,1,'single'); total=cur; rebuilt=cur;
+    hist=zeros(1+numel(ref),100,'single'); col=int32(1); tick=int32(0); filled=int32(0);
+    cur=zeros(1+numel(ref),1,'single'); total=cur; rebuilt=cur;
 end
 if reset
     col=int32(1); tick=int32(0); filled=int32(0);
@@ -399,31 +455,53 @@ else
     end
 end
 ready=filled==100;
-fit=sums*single(.0002);
+fit=sums; % AC terms are scaled by the caller only when ready.
 fit(1)=sums(1)*single(.0001);
 end
 
-function [r,deg]=pll_tick(r,v,dc,edge,cfg,i)
+function [r,deg]=pll_tick(r,v,dc,edge,cfg,i,seek,invDC,held,slow)
+coder.inline('always');
 % r: center, mode, C, S, reference sign, consecutive direction, good ticks, rounding residual
 deg=single(360); dcOK=isfinite(dc) && dc>single(1e-10);
-v=v/max(dc,single(1e-10));
+if nargin<10, slow=false; end
+if nargin==6
+    % Standalone gate tests use the original six-argument entry point.
+    seek=cfg.SEEK; invDC=single(0); held=single(360);
+end
+if invDC>0
+    v=v*invDC;
+else
+    v=v/max(dc,single(1e-10));
+end
 X=v(1); Y=v(2); U=v(3); V=v(4);
-a=X*X+Y*Y; b=U*U+V*V;
-C=r(3); S=r(4); u=X*C-Y*S; q=X*S+Y*C;
-good=dcOK && all(isfinite(v)) && a>cfg.MIN1(i)^2;
+xx=X*X; yy=Y*Y; a=xx+yy; b=U*U+V*V;
+C=r(3); S=r(4);
+% Display decimation alone never skips PLL rotation. Invalid input returns
+% 360 immediately, so the first valid sample always refreshes both paths.
+showAngle=held==single(360);
+refresh=showAngle || ~slow;
+if cfg.PLL_ENABLE && refresh
+    u=X*C-Y*S;
+    q=X*S+Y*C;
+else
+    u=X;
+    q=Y;
+end
+valid=dcOK && all(isfinite(v));
+good=valid && a>cfg.K.min1Sq(i);
 fundOK=good;
 dual=r(2)~=2;
 confirmed=true;
 if dual || ~cfg.ASSIST
-    good=good && b>cfg.MIN2(i)^2;
+    good=good && b>cfg.K.min2Sq(i);
     if good
-        R=((X*X-Y*Y)*U+single(2)*X*Y*V)/(a*sqrt(b));
-        good=isfinite(R) && abs(R)>=cfg.RMIN(i);
+        P=(xx-yy)*U+single(2)*X*Y*V;
+        [good,signR]=direction_gate(P,a,b,cfg.RMIN(i),cfg.K.rminSq(i),cfg.SQRT_OPT);
         if good
-            if ~dual && sign(R)~=r(5)
+            if signR~=r(5) && (r(2)==2 || r(2)==4)
                 dual=true; r(2)=single(3); r(6:7)=single(0);
             end
-            r(5)=sign(R);
+            r(5)=signR;
         end
     end
 end
@@ -438,40 +516,62 @@ else
     sigma=r(5);
 end
 w=sigma*u;
-deg=atan2(sigma*q,w)*single(180/pi);
+if ~showAngle
+    deg=held;
+elseif cfg.ATAN2_APPROX
+    deg=atan2_approx_deg(sigma*q,w);
+else
+    deg=atan2(sigma*q,w)*single(180/pi);
+end
+% Mode 4 keeps 2X active with an already confirmed direction.
+% Only fresh capture uses the confirmation counter.
+capturing = r(2)==1 || r(2)==3;
 if dual
-    % b0: require a stable 2X sign for 50 ms before dropping 2X.
-    if i==2 && confirmed
+    if capturing && i==2 && confirmed
         if r(6)~=sigma,r(6)=sigma;r(7)=single(0);end
         r(7)=min(single(50),r(7)+single(1));
         confirmed=r(7)>=single(50);
     end
-    if confirmed && w>0 && abs(q)<cfg.TAN_EXIT*w
-        r(2)=single(2);r(6:7)=single(0);
+    if confirmed
+        if capturing
+            r(2)=single(4);
+            r(6:7)=single(0);
+        end
+        if cfg.ASSIST && w>0 && abs(q)<cfg.TAN_EXIT*w
+            r(2)=single(2);
+        end
     end
-elseif w<=0 || abs(q)>=cfg.TAN_LOST*w
-    r(2)=single(3);r(5:7)=single(0);return
+elseif cfg.ASSIST && (w<=0 || abs(q)>=cfg.TAN_LOST*w)
+    r(2)=single(4);
 end
-% Eq.70: rotate every valid tick, including capture, without a phase dead band.
-d=-sigma*sign(q);
-if d~=0
-    r(3)=cos(cfg.MU)*C-d*sin(cfg.MU)*S;
-    r(4)=cos(cfg.MU)*S+d*sin(cfg.MU)*C;
+% Eq.70: rotate on scheduled valid samples, including capture.
+if cfg.PLL_ENABLE
+    if refresh
+        d=-sigma*sign(q);
+        if d~=0
+            ds=d*cfg.K.sinMu;
+            r(3)=cfg.K.cosMu*C-ds*S;
+            r(4)=cfg.K.cosMu*S+ds*C;
+        end
+    end
+    if edge,r(3:4)=normalize_pll(r(3:4),cfg.SQRT_OPT);end
 end
-if edge,r(3:4)=r(3:4)/sqrt(r(3)^2+r(4)^2);end
 % Require 200 valid ticks, then integrate every millisecond.
-if dual,return;end
-if ~cfg.SEEK || w<=0 || abs(q)>=cfg.TAN_LOCK*w
+if ~confirmed || capturing,return;end
+if ~seek
     r(6:7)=single(0);
 else
-    if sign(u)~=r(6),r(6)=sign(u);r(7)=single(0);end
+    if sigma~=r(6),r(6)=sigma;r(7)=single(0);end
+    % A new streak after reset, invalid data, reversal or a gate must
+    % recompute the rate before applying the first accepted increment.
+    newRun=r(7)<single(200);
     r(7)=min(single(200),r(7)+single(1));
     if r(7)>=200
         % Compensated single-precision addition, discard residual at limits.
         rate=cfg.GAMMA(i);
         direction=-r(6);
-        if i==2 && cfg.B_PEN_EN && r(1)*direction>0
-            rate=max(min(rate,cfg.B_GMIN),rate/(single(1)+cfg.B_PEN_K*r(1)*r(1)));
+        if i==2 && cfg.B_PEN_EN
+            rate=b_outward_rate(r(1),direction,rate,cfg.K.bMin,cfg.B_PEN_K,newRun,cfg.B_PEN_10MS);
         end
         inc=rate*cfg.DT*direction-r(8);
         candidate=r(1)+inc;
@@ -480,4 +580,157 @@ else
         r(1)=min(cfg.DMAX(i),max(cfg.DMIN(i),candidate));
     end
 end
+end
+
+function rate=b_outward_rate(center,direction,base,minimum,k,newRun,slow)
+% Update the direction test every tick. Never hold a reduced return rate.
+coder.inline('always');
+persistent saved remaining
+if isempty(remaining)
+    saved=single(0); remaining=int32(0);
+end
+rate=base;
+if center*direction<=0
+    remaining=int32(0);
+elseif ~slow || newRun || remaining==0
+    rate=max(minimum,base/(single(1)+k*center*center));
+    saved=rate;
+    remaining=int32(9);
+else
+    rate=saved;
+    remaining=remaining-int32(1);
+end
+end
+
+function [c,s] = advance_ref(c,s,k,edge,wrap)
+% Rotate once per sample. Correct amplitude each block and restart at the
+% original 10 s phase wrap (integer cycles), so roundoff cannot accumulate.
+if wrap
+    c(:)=single(1); s(:)=single(0);
+else
+    nextC=k.refCos.*c-k.refSin.*s;
+    s=k.refSin.*c+k.refCos.*s;
+    c=nextC;
+    if edge
+        gain=single(1.5)-single(0.5).*(c.*c+s.*s);
+        c=c.*gain; s=s.*gain;
+    end
+end
+end
+
+function [good,sigma] = direction_gate(P,a,b,rmin,rminSq,useOpt)
+% The original ratio is P/(a*sqrt(b)), with a,b strictly positive.
+% In the optimized path compare its square and take the numerator sign.
+if useOpt
+    lhs=P*P;
+    rhs=(a*a)*(b*rminSq);
+    good=isfinite(lhs) && isfinite(rhs) && lhs>=rhs;
+    sigma=sign(P);
+else
+    R=P/(a*sqrt(b));
+    good=isfinite(R) && abs(R)>=rmin;
+    sigma=sign(R);
+end
+end
+
+function cs = normalize_pll(cs,useOpt)
+m=cs(1)^2+cs(2)^2;
+if useOpt
+    % One Newton correction around m=1; phase rotation preserves unit norm.
+    cs=cs*(single(1.5)-single(0.5)*m);
+else
+    cs=cs/sqrt(m);
+end
+end
+
+function deg = atan2_approx_deg(y,x)
+% Seventh-order minimax approximation on [0,1], in degrees.
+% Exact handling of axes and diagonals; reconstruct the full quadrant.
+ax=abs(x); ay=abs(y);
+if ax==ay
+    if ax==0
+        deg=single(0); return
+    end
+    deg=single(45);
+else
+    swap=ay>ax;
+    if swap
+        t=ax/ay;
+    else
+        t=ay/ax;
+    end
+    t2=t*t;
+    deg=t*(single(57.24627)+t2*(single(-18.355669)+ ...
+        t2*(single(8.267282)+t2*single(-2.1578846))));
+    if swap,deg=single(90)-deg;end
+end
+if x<0,deg=single(180)-deg;end
+if y<0,deg=-deg;end
+end
+
+function k = fixed_params(mu,min1,min2,dt,recheck,bMax,bMin,startup,eRef,cycles,rmin)
+% Fixed for the lifetime of this controller. Preserve single precision.
+k.cosMu = cos(mu);
+k.sinMu = sin(mu);
+% Phase increments evaluated in double, rounded once to single.
+step = (2*pi/10000)*double(cycles);
+k.refCos = single(cos(step));
+k.refSin = single(sin(step));
+k.min1Sq = min1 .* min1;
+k.min2Sq = min2 .* min2;
+k.rminSq = rmin .* rmin;
+k.startTicks = int32(round(startup / dt));
+k.recheckTicks = max(int32(1),int32(round(recheck / dt)));
+k.bMin = min(bMax,bMin);
+k.eRef = max(eRef,single(1e-12));
+end
+
+function [c,s] = sdft_step(n,twoPi,useTable)
+coder.inline('always');
+persistent cache
+% Same single precision angles as the direct path. No table in cfg.
+if useTable && n>=20 && n<=256
+    if coder.target('MATLAB')
+        if isempty(cache), cache=step_table(256); end
+        c=cache(1,n-19); s=cache(2,n-19);
+    else
+        tab=coder.const(@step_table,256);
+        c=tab(1,n-19); s=tab(2,n-19);
+    end
+else
+    a=twoPi/single(n); c=cos(a); s=sin(a);
+end
+end
+
+function tab=step_table(nmax)
+a=single(2*pi)./single(20:nmax);
+tab=[cos(a);sin(a)];
+end
+
+function [s,c]=ref_lookup(n,cycles)
+persistent cache
+% Quarter-wave lookup, indexed from the existing 10000-tick counter.
+% Exact integer arithmetic for 0..6 cycles; no oscillator state or division.
+% 0 <= n <= 9999; 0 <= cycles <= 6. Product fits in uint16.
+k=uint16(n)*uint16(cycles);
+if k>=40000, k=k-40000; end
+if k>=20000, k=k-20000; end
+if k>=10000, k=k-10000; end
+negS=k>=5000;
+if negS, k=k-5000; end
+negC=k>=2500;
+if negC, k=5000-k; end
+if coder.target('MATLAB')
+    if isempty(cache), cache=quarter_table(2500); end
+    s=cache(k+1); c=cache(2501-k);
+else
+    tab=coder.const(@quarter_table,2500);
+    s=tab(k+1); c=tab(2501-k);
+end
+if negS, s=-s; end
+if negC~=negS, c=-c; end
+end
+
+function tab=quarter_table(quarter)
+tab=single(sin((0:quarter)*(2*pi/10000)));
 end

@@ -19,10 +19,10 @@ for test=1:2
   p=2*pi*(k-5001)/10000;
   y=300+4*sin(2*pi*k/200)*sqrt(1+.15*(sin(3*p)+sin(6*p)));
   if test==2,y=300;end
-  [t,~,eb,~,~,b,code]=diag_two(y,200000,.2,5);
-  [t1,~,eb1,~,~,b1,e1]=base_two(y,200000,.2,5);
-  [~,~,eb3,~,~,b3,~]=base_three(y,200000,.2,5);
-  [~,~,eb4,~,~,b4,~]=diag_three(y,200000,.2,5);
+  [t,eb,~,~,b,code]=diag_two(y,200000,.2);
+  [t1,eb1,~,~,b1,e1]=base_two(y,200000,.2);
+  [~,eb3,~,~,b3,~]=base_three(y,200000,.2);
+  [~,eb4,~,~,b4,~]=diag_three(y,200000,.2);
   assert(eb4==eb3 && b4==b3)
   assert(t==t1 && abs(t-.2)<1e-6 && b==b1 && e1==360 && eb==eb1 && isfinite(b3) && isfinite(eb3))
   A(k,:)=[code eb b];
@@ -31,13 +31,15 @@ for test=1:2
  assert(all(A(5001:14999,1)==365))
  if test==1,assert(any(A(:,1)==377) && max(conv(double(A(:,1)==374 | A(:,1)==376),ones(500,1)))==500);else,assert(all(A(15000:end,2)==360));end
 end
-[~,~,~,~,~,~,code]=diag_two(0,200000,.2,5);assert(code==361)
+[~,~,~,~,~,code]=diag_two(0,200000,.2);assert(code==361)
 fid=fopen(fullfile(tmp,'gate_status.m'),'w');
 src=s(strfind(s,'function [r,deg,statusCode]=pll_tick'):end);
 fwrite(fid,unicode2native(strrep(src,'=pll_tick(','=gate_status('),'GBK'));fclose(fid);rehash
-cfg.ASSIST=true;cfg.RECHECK_S=single(30);cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
+cfg.ASSIST=true;cfg.PLL_ENABLE=true;cfg.ATAN2_APPROX=true;cfg.SQRT_OPT=true;cfg.RECHECK_S=single(30);cfg.MIN1=single([.005 .0025]);cfg.MIN2=single([.003 .0015]);cfg.RMIN=single([.5 .25]);
 v=single([0 0 0 0; .001 0 0 0;.1 0 .001 0;.1 0 0 .1]);
-cfg.MU=single(.001);cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.TAN_LOCK=single(tand(30));cfg.SEEK=true;
+cfg.MU=single(.001);cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.SEEK=true;
+cfg.K.min1Sq=cfg.MIN1.^2;cfg.K.min2Sq=cfg.MIN2.^2;cfg.K.rminSq=cfg.RMIN.*cfg.RMIN;
+cfg.K.cosMu=cos(cfg.MU);cfg.K.sinMu=sin(cfg.MU);
 for i=1:4
  [~,deg,c]=gate_status(single([0 1 1 0 0 0 0 0]),v(i,:)',single(i>1),false,cfg,2);
  assert((deg==360)==(i<=2) && c==365+i)

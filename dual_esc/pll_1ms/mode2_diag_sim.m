@@ -4,6 +4,7 @@ for r=300
  load_system(m);
  rt=sfroot; ch=rt.find('-isa','Stateflow.EMChart','Path',[m '/T_adapt']);
  fid=fopen('mode2_diag/T_b0_adapt.m','r');src=native2unicode(fread(fid,inf,'*uint8')','GBK');fclose(fid);
+ src=legacy_model_script(src);
  assert(~isempty(regexp(src,'MODE\s*=\s*int32\(2\);','once')))
  src=strrep(src,char(13),'');
  ch.Script=src;
