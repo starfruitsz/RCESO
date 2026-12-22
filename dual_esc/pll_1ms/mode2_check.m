@@ -29,7 +29,14 @@ for test=1:2
  end
  disp(unique(A(:,1))')
  assert(all(A(5001:14999,1)==365))
- if test==1,assert(any(A(:,1)==377) && max(conv(double(A(:,1)==374 | A(:,1)==376),ones(500,1)))==500);else,assert(all(A(15000:end,2)==360));end
+ if test==1
+  steps=find(A(:,1)==374 | A(:,1)==376);
+  assert(any(A(:,1)==377) && all(mod(steps-15000,10)==7))
+  assert(numel(steps)>=50 && all(diff(steps(1:50))==10))
+  assert(all(A(steps(1:49)+1,1)==373))
+ else
+  assert(all(A(15000:end,2)==360))
+ end
 end
 [~,~,~,~,~,code]=diag_two(0,200000,.2);assert(code==361)
 fid=fopen(fullfile(tmp,'gate_status.m'),'w');

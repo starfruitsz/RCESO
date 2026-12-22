@@ -4,6 +4,18 @@
 
 ## 当前状态与接续入口
 
+- **梯度寻优** [中心方向](dual_esc/pll_1ms/bench/T_b0_adapt.m#L734) 取 −sign(XC−YS)。已捕获后单独翻转 PLL 极性不重置中心计时。门控和捕获条件保留。见[验证](dual_esc/pll_1ms/test_sign_vote.m)。
+
+- **10 ms 解调提取与锁相** [板端参数版](dual_esc/pll_1ms/bench/T_b0_adapt.m#L62) 及另外四份独立入口均默认每 1 ms 累加，每 10 ms 提取。两路判向与锁相在 0、5 拍，中心积分在 2、7 拍。原 −σ 版本的运算统计仅作历史参考。板端周期和稳态误差待测。
+
+- **判向和保护分开调度** 满窗后每路固定 10 ms 判向，T 在第 0 拍，b₀ 在第 5 拍。params.GATE_MS 仅控制输入保护，默认 100 ms，短异常可能漏检。见[说明](dual_esc/pll_1ms/README.md)和[测试](dual_esc/pll_1ms/test_gate_period.m)。
+
+- **十次符号投票对照** 关闭 DEMOD_10MS 可让慢档 PLL 和慢档中心各自逐拍取符号。平票保持，零弃权。见[投票测试](dual_esc/pll_1ms/test_sign_vote.m)。
+
+- **自适应中心更新周期** [板端参数版第 62～63 行](dual_esc/pll_1ms/bench/T_b0_adapt.m#L62) 的 T_ADAPT_10MS 和 B0_ADAPT_10MS 独立可选，默认均为 true（10 ms）。[组合测试](dual_esc/pll_1ms/test_adapt_period.m) 已通过。
+
+- **满窗计算优化** 五份独立 MATLAB 改为原位累加解调分量、直接更新 PLL 状态，保留三入六出和 1 ms 时序。[逐拍回归](dual_esc/pll_1ms/test_window_edges.m) 通过，DSP 耗时待测。
+
 - **合并归一化及 b₀ 步长减负** 独立版默认开启 [MERGE_NORM 和 B_PEN_10MS](T_b0_adapt.m#L58)。[回归测试](dual_esc/pll_1ms/test_norm_rate.m)。
 
 - **独立寻优接口改为三入六出** [源码](T_b0_adapt.m#L1) 删除 beta3、beta3_hat。原输出 3～7 依次改为 2～6。[接线说明](dual_esc/pll_1ms/README.md)。SDFT 周期末跳过重复计算，换窗按需覆盖缓存。
@@ -16,11 +28,11 @@
 
 - **单通道解调减负** 独立 MATLAB 在 MODE=1/2 时仅保存直流和本通道四个分量。保留原始转速有效性检查。[回归测试](dual_esc/pll_1ms/test_compact_sdft.m)
 
-- **满窗减负** 五份独立 MATLAB 默认共享直流倒数，保留 1 ms 锁相。可选 `cfg.PLL_10MS=true` 让两路锁相和角度显示每 10 ms 错峰刷新，寻优和解调仍为 1 ms。[诊断版参数](dual_esc/pll_1ms/dual_diag/T_b0_adapt.m#L57)
+- **满窗减负** 五份独立 MATLAB 默认共享直流倒数，默认每 10 ms 错峰锁相与寻优。可设 `cfg.PLL_10MS=false` 恢复逐拍提取与锁相。[诊断版参数](dual_esc/pll_1ms/dual_diag/T_b0_adapt.m#L57)
 
 - **独立 MATLAB 五阶代价** [诊断版](dual_esc/pll_1ms/dual_diag/T_b0_adapt.m) 及四份独立副本的 1×、2× 权重为 1，3×～5× 暂各取 0.30，剩余交流能量权重为 0.10。SLX 内嵌函数与之前的报告仍用旧公式，新旧 J 不能直接比较。
 
-- **持续倍频注入** 独立 MATLAB 默认 cfg.ASSIST=false，两路按未旋转相量确认的 −sigma 寻优。PLL 只补偿相位，默认关闭单频切换和周期复核。
+- **持续倍频注入** 独立 MATLAB 默认 cfg.ASSIST=false，双频判向提供 PLL 极性和捕获条件，中心按 J 的同相梯度寻优。默认关闭单频切换和周期复核。
 
 - **有无 PLL 对照** 独立 MATLAB 的 cfg.PLL_ENABLE 默认 true，false 采用固定 0° 补偿。两路共同切换，板端需重新编译。
 
@@ -33,10 +45,85 @@
 - **保护试验** 越界与方向复核（本地 `dual_esc/pll_1ms/b0_climb/long300/guard/README.md`） 未稳定改善代价，保留为独立版本。
 - **300 s 复核** 100 倍步长（本地 `dual_esc/pll_1ms/b0_climb/long300/README.md`） 开启去漂移时周期反复超限，解调窗无法重建。
 - **仿真对照** 爬升实验（本地 `dual_esc/pll_1ms/b0_climb/README.md`） 已完成。去漂移在部分压力工况下仍爬升或出现无效角度。
-- **当前算法** 默认采用 b₀ 非对称变步长、共享水床权重 0.1，保持原 PLL，不做去偏置。另保留独立方向复核版（本地 `dual_esc/pll_1ms/direction/T_b0_adapt.m`）。历史对照目录仍保留旧代码。
+- **当前算法** 默认采用 b₀ 非对称变步长、共享水床权重 0.1，采用相位补偿后的基频梯度，不做去偏置。另保留独立方向复核版（本地 `dual_esc/pll_1ms/direction/T_b0_adapt.m`）。历史对照目录仍保留旧代码。
 - **发布范围** 在 a532a10 上发布非对称步长与水床惩罚、两档 SLX、诊断源码、四组复现脚本、图表和 D 组回归数据。历史段落中的其他试验目录、板端和上位机工程、原始记录与本机缓存未随此版本发布。
 - **验证范围** MATLAB R2023b 离线检查和闭环仿真通过。本次独立源码仅做离线回归和临时模型更新，尚未实测 DSP 耗时、内存余量及板端闭环表现。下述 TM1_0、T_M2_0 为此前 100 ms 中心更新版本的数据。
 - **下一步** 同步采集控制中断入口间隔、执行时长及独立测速，核实满窗后转速反馈和 Iq_ref 同时抬升的原因。保留原始直流偏差，去均值数据仅用于分析波动。
+
+## 2026-12-22 · 同步独立 MATLAB 梯度寻优和 10 ms 调度至 GitHub main
+
+1. 以 d7edc08 为基线。本次发布覆盖根目录及 dual_esc/pll_1ms 下的主入口、bench、dual_diag、mode2_diag，保留三入六出和 GBK 编码。早先各条中的“本地”与“未推送”描述记录当时状态，以下列出的独立源码、对应说明和测试随本次提交发布。未包含其他本地仿真、实机记录、模型和固件改动。
+2. 默认每 1 ms 累加，每 10 ms 取一组解调量。T、b₀ 分别在第 0、5 拍用双频极性校正 PLL，在第 2、7 拍按各自的 −sign(XC−YS) 积分。输入保护 GATE_MS 默认 100 ms，短异常可能漏检。旧版运算统计不能代替当前梯度版的 DSP 时序测量。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 下验证通过。复现命令为 `test_sign_vote; test_snapshot; test_gate_period; test_adapt_period; check_gate; mode2_check; test_pll_load; test_display_load; test_fixed_ref(true,true); test_fixed_ref`。定长 C 生成覆盖三种 MODE 的快慢档。
+4. 尚未验证板端稳态误差。下一步记录独立测速、中断耗时、PLL 相位和代价 J，核对捕获前后梯度方向。
+
+## 2026-12-22 · T 和 b₀ 依据各自 J 基频梯度换向（本地）
+
+1. main 和远程 HEAD 为 d7edc08，保留现有工作区修改。核对默认参数及端口，五份独立 GBK 入口仍三入六出。300/600 SLX 的 chart_53 仍为四入七出旧接口，未改模型、固件，未推送。
+2. 为避免双频判向符号直接驱动中心反转，使用本拍旋转前的 C、S 计算 u=XC−YS。中心更新方向为 −sign(u)，关闭 PLL 时使用 −sign(X)。双频极性 σ 继续用于 PLL、角度显示及 b₀ 捕获。保持信号有效性、置信度、b₀ 捕获跨度 50 ms、冻结与原步长。捕获完成后，单独改变 σ 不重置中心确认，梯度过零或反向重新确认 200 ms。
+3. 默认第 0/5 拍分别缓存两路梯度符号，复用状态第 11 列，第 2/7 拍更新各中心。逐拍提取配慢中心时，表决改用梯度符号，平票保持并清除确认。同步三份 README 和 test_sign_vote。
+4. MATLAB R2023b 在 dual_esc/pll_1ms 执行 test_sign_vote、test_adapt_period、check_gate、mode2_check、test_pll_load、test_display_load、test_gate_period、test_snapshot、test_fixed_ref(true,true)、test_fixed_ref 均通过。五份入口覆盖固定梯度翻转 σ、固定 σ 翻转梯度、非零相位投影、零梯度、投票与失效。快慢档三种模式的定长 C 生成通过。
+5. 未测 DSP 耗时、稳态误差及真实闭环收敛。PLL 未锁定、残余相位误差超过 90° 时投影可能反号。下一步同步记录相位误差、两路中心和 J，核对锁定前后实际下降方向。
+
+## 2026-12-22 · 五份独立入口统一为 10 ms 提取、判向和错峰更新（本地）
+
+1. main 和远程 HEAD 均为 d7edc08。检查时 bench 仍为旧均值版，已同步先前验证的三路 10 ms 文件，保留原首行缩进。其他四份独立 GBK 源码同步开启 PLL_10MS、T_ADAPT_10MS、B0_ADAPT_10MS，保留 DEMOD_10MS=true、原 MODE 和三入六出。核对 300/600 SLX 的 chart_53 为旧四入七出，本次未改模型、固件或串口。
+2. 每毫秒累加，满窗后按 10 拍周期共用一次提取。第 0 拍 T 判向与锁相，第 2 拍 T 积分，第 5 拍 b₀ 用同一时间窗判向与锁相，第 7 拍 b₀ 积分。默认无十拍均值或投票。输入保护 GATE_MS 默认 100 ms。三份 README 补充判向公式、阈值和失效处理。
+3. 更新 test_adapt_period、test_fixed_ref、test_gate_period 的配置覆盖方式和 mode2_check 的状态码时序断言。MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_snapshot、test_gate_period、test_adapt_period、mode2_check、test_pll_load、test_fixed_ref(true,true)、test_fixed_ref、test_sign_vote 通过。单、双通道各 1225 个读取点与逐拍插值同拍一致，三种模式快慢档均生成定长 C。
+4. 未上板。下一步记录满窗最长中断、两路相位抖动和独立测速，确认稳态误差是否消失。保留其他本地改动，未推送。
+
+## 2026-12-22 · 每毫秒累加、每 10 ms 提取相量，判向与慢档 PLL 对齐（本地）
+
+1. main 与远程基线 d7edc08。保留既有本地修改，同步五份独立 GBK 源码、三份说明及相关测试。核对 300/600 SLX 的 chart_53 仍用旧四入七出，独立版三入六出，未改 SLX、固件或串口，未推送。
+2. 原十拍均值改为符号多数表决后仍需逐拍求方向投影。按后续要求增加 DEMOD_10MS，默认 true，在 PLL_10MS、PLL_ENABLE 开启且 ASSIST 关闭时生效。每 1 ms 累加并重建历史，满窗每 10 ms 才提取和归一化。最老原块累计扣除 10% 至 90%，块末整块替换。复用同一份相量，T 当拍处理，b₀ 延后 5 ms。其余拍保持角度和判向，继续中心计时。PLL 步长取 10 × MU，即 0.01 rad/次。关闭 DEMOD_10MS 可对照投票档。
+3. 板端 bench 开 PLL_10MS，两个中心仍默认 1 ms。T_ADAPT_10MS、B0_ADAPT_10MS 可分别切到第 2、7 拍积分。五份入口的 DC、幅值和方向置信度固定每路 10 ms 复核。b₀ 首次等待 5 ms，捕获需 6 次同向观测跨 50 ms。输入异常和换速检测仍由 GATE_MS 控制，默认 100 ms，持续异常最多晚 99 ms 识别。
+4. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_snapshot、test_gate_period、test_sign_vote、test_pll_load、test_adapt_period、test_display_load、check_gate、mode2_check、test_fixed_ref(true,true) 和 test_fixed_ref 均通过。4 和 8 个交流分量分别有 1225 个读取点与逐拍插值精确一致，涵盖回绕和复位重填。定长 C89/C90 三模式通过。相量同拍一致不代表 PLL 轨迹相同。
+5. 沿用下条合成回放和 Clang 动态统计，MODE=3，统计第 16001～25000 拍，插桩前后本次三个配置各自输出一致。浮点四则平均/峰值为 d7edc08 板端 319.165/331，原 1 ms 版 223.975/251，原三路十拍均值 225.435/279，固定判向后三路投票 233.320/255，新板端 182.035/245，三路 10 ms 提取 171.735/233。新板端与三慢档含整数平均/峰值为 267.478/339、256.278/326。原 1 ms 版含整数峰值 330，新板端默认峰值略高。未计访存、分支、其他中断，不能换算 DSP 占用率。
+6. 下一步在相同工况记录满窗最长中断、入口间隔、独立测速和锁定附近相位抖动。尚未验证实机稳态误差是否消失。
+
+## 2026-12-22 · 缓存机械谐波参考，跳过无用倍频插值并错峰显示（本地）
+
+1. 基线 main 与远程 HEAD d7edc08，保留本地门控参数版。用户反馈 SCI FIFO 改为 16 后问题仍存在，未据此认定中断超时。核对 300/600 SLX 的 chart_53 仍为旧四入七出；本轮只改五份 GBK 独立 MATLAB 函数、测试和说明，保留三入六出。不改 SLX、串口、固件，无推送。
+2. CACHE_HARMONICS 默认 true，缓存与原递推同精度、同顺序的 1～5 次参考，换窗用新值逐列覆盖。两个 1280 元素 single 数组共 5120 个 C28x 字，false 可去掉缓存。解调展开固定长度累加和块重建循环，默认非门控普通拍跳过倍频插值，保持全部历史。SHIFT_DISPLAY 默认 true，MODE=3 的 1 ms PLL 配合分频显示时改为第 4/9 拍刷新，10 ms PLL 仍按 0/5 拍。门控仍为 100 ms，中心与锁相默认 1 ms。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_window_edges(previous)（本轮前 dual_diag 原件，显示对齐后三模式各 69200 拍六输出一致）、test_display_load、test_harmonic_cost、test_gate_period、test_pll_mean、test_adapt_period、test_fixed_ref、test_fixed_ref(true,true) 均通过。
+4. 对 bench 用 MATLAB Coder 定长 C89/C90，Clang 15 -O0 -ffp-contract=off 动态统计 LLVM 四则。输入沿用 test_adapt_period 的 y 公式，T=.2、b0=200000，45000 拍不加冻结，统计第 16001～25000 拍。优化前 PLL 开/关平均浮点四则 264.825/239.385，峰值 294/252。新默认 223.975、251，含整数 297.638、330。关闭缓存时 252.945、280。新旧 45000 拍 T_hat、b0hat、J_delta、J_equ 一致，显示错峰造成两个角度同拍差异最大约 0.399°，恢复原显示时刻后六路一致。三慢档全开新旧六路也一致。数字不含访存和分支，不代表板端周期。
+5. 未测目标链接内存、最坏中断、首次满窗、换窗和实机闭环。下一步先核对链接映射和中断脉宽，再以相同负载和串口配置对比转速。默认门控仍可能漏检短时异常。
+
+## 2026-12-22 · 门控与输入异常保护周期参数化（本地）
+
+1. main 与远程 HEAD 均为 d7edc08，基于本地十拍均值版修改五份独立 GBK T_b0_adapt.m。已核对 300/600 SLX 的 chart_53 仍为旧四入七出，独立版三入六出不变，未改 SLX、固件，未推送。
+2. 按用户明确选择，params.GATE_MS 默认 int32(100)，下限 1。输入检测从首拍起采样零速、非有限值、周期越界、换速和代价窗状态。默认最迟 99 ms 后识别持续异常和恢复，两次检测之间的短异常可能漏检。非有限 y 逐拍替换为零，非有限 T 使用保存周期以避免污染；1 ms 档也保留非有限 T 的数值处理。换速同时比较上次采样周期与低通误差，最后触发后冻结至少 1 s。
+3. 解调从满窗起独立计时，缓存 DC、幅值、方向置信度与 ASSIST 切换判定。PLL 和中心慢档各自按门控区间内首个可用十拍均值检测门限，此后按原周期算均值方向。b₀ 在相隔至少 50 ms 的检测拍确认，默认间隔 100 ms。200 ms 按保持判定的时间累计。同步三份 README 和诊断说明。
+4. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_gate_period，100、37、1 ms 均通过，含两套时钟、冻结、零速、NaN、周期越界及恢复。初次 1 ms 冻结断言未计低通尚未稳定时重复触发，已按末次触发复核。check_gate、test_pll_mean、test_adapt_period、mode2_check、test_pll_load、test_display_load 均通过。重启检查已按检测恢复拍加 10000 拍积窗调整。test_window_edges(previous) 对照本轮前 dual_diag，以 1 ms 门控三模式各 69200 拍一致。
+5. 首次自定义周期生成 C 时过早读取 params 导致无法增加 MU 字段，已延后读取。test_fixed_ref 和 test_fixed_ref(true,true) 在三模式均通过，已核对生成的输入及解调计数器。实机中断耗时、短故障影响和板端闭环尚未验证。下一步在台架对照 1 与 100 ms 的异常响应、峰值耗时及转速。
+
+## 2026-12-22 · T 与 b₀ 慢档中心按各自十拍解调均值更新（本地）
+
+1. main 和远程 HEAD 为 d7edc08，基于本地十拍 PLL 版修改五份 GBK 独立源码、三份 README 与 test_pll_mean。复核 300/600 SLX 的旧四入七出 chart_53，保留独立源码三入六出。未改 SLX、固件，未推送。
+2. T_ADAPT_10MS 和 B0_ADAPT_10MS 默认 false。启用时按模 10 第 2/7 拍分别结算当拍和前九拍的归一化 X、Y、U、V。额外 8 个 single，独立于 PLL 的第 0/5 拍。双频时用均值重新判向，幅值、置信度不合格或与逐拍方向冲突则跳过，不补步。ASSIST 单频时以平均基频检查已确认方向。诊断码 373 包含均值未通过。保持 200 ms 连续确认和按获准时长积分，首个可用窗口最早开始于第 191 拍，旧数据在重新确认时覆盖。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_pll_mean（五份两路，含不同 DC、相量抵消、均值方向冲突、低置信度、门控、两种 PLL 周期）、test_adapt_period、check_gate、mode2_check、test_pll_load 均通过。test_window_edges(previous) 对照本轮前 dual_diag 默认三模式各 69200 拍六输出一致。test_fixed_ref、test_fixed_ref(true)、test_fixed_ref(true,true) 三种 MODE 共九次定长 C 生成通过，已核对双慢档 MODE=3 的两个四分量均值。
+4. 尚未上板测量中断时间、闭环转速和 J_equ，未单独验证可选 ASSIST 单频慢档实机行为。下一步对照各开关组合的峰值耗时和收敛。
+
+## 2026-12-22 · 10 ms PLL 按十次解调均值旋转（本地）
+
+1. main 与远程 HEAD 为 d7edc08，基于本地独立中心周期版修改五份 GBK T_b0_adapt.m。核对 300/600 SLX 的旧四入七出 chart_53，未改模型、板端固件和三入六出接口。同步三份 README。
+2. 原慢档取末拍。现在 PLL_10MS=true、PLL_ENABLE=true、ASSIST=false 时两路分别累加按当拍 DC 归一化的 X、Y、U、V，模 10 第 0/5 拍满十样本后求均值、重算相位符号和 q，按原 MU 旋转。锁相失效清空，短窗仅显示不旋转。b₀ 仍允许基频独立跟踪。中心判向与门控保持 1 ms，中心积分开关独立。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_pll_mean（五份两路含反向末拍、不同 DC、失效、抵消）、test_pll_load（三模式各 41000 拍）、mode2_check、test_adapt_period、test_window_edges(previous) 均通过。previous 为本轮改动前 dual_diag 的本地副本，默认三模式各 69200 拍六输出一致。
+4. 首次定长 C 生成因 2×8 与 2×13 状态尺寸冲突失败，改为固定 2×13，增加 10 个 single。test_fixed_ref 和 test_fixed_ref(true,true) 三模式均通过。MODE=3 慢档生成 C 已核对两路计数满 10 后各四项乘 0.1。未推送，Simulink 和板端未测。下一步测满窗中断峰值、相位跟踪延迟及转速波动。
+
+## 2026-12-22 · 独立选择 T 与 b₀ 中心积分周期（本地）
+
+1. 基线 main 与远程 HEAD 为 d7edc08，保留本地满窗优化。核对 300/600 SLX 的 chart_53 仍是四入七出 T_adapt。仅修改根目录及 dual_esc/pll_1ms 根、bench、dual_diag、mode2_diag 的五份独立 GBK 源码，保留三入六出。
+2. cfg.T_ADAPT_10MS、cfg.B0_ADAPT_10MS 默认 false。true 时在满窗后模 10 的第 2、7 拍分别积分，降低同拍负载。判向与门控仍逐毫秒执行，连续有效第 200 拍开始计时，首步按 1～10 ms 折算，后续按 10 ms。失效、冻结、反向丢弃未执行部分。b₀ 慢档每步重算外移速率。单通道诊断 373 表示已确认、等待更新，374～376 仅在更新拍输出。同步三份 README。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_window_edges(previous)，previous 为改动前本地 dual_diag 源码。默认三模式各 69200 拍六输出一致。check_gate、mode2_check、test_norm_rate、test_display_load 通过。test_adapt_period 每组 17800 拍，双通道四组合与单通道两组通过。首次以全程累计中心对比时发现冻结前零散步长丢弃，改用逐更新点的连续有效时长及外移速率核算。双开 T、b₀ 中心变更由 2401、2352 次降至 240、235 次。test_fixed_ref 和 test_fixed_ref(true) 各三种 MODE 定长 C89/C90 生成通过。
+4. 未改 SLX 和固件，未推送。尚未验证板端周期数与闭环性能。下一步对照四组合的满窗中断脉宽、块末最坏耗时、独立转速和 J_equ。
+
+## 2026-12-22 · 双通道满窗复制与循环优化（本地）
+
+1. 基于 main d7edc08。核对五份独立 T_b0_adapt.m 与两档 SLX 的 chart_53。独立版保留 GBK、三入六出、各版 MODE 和参数。SLX 仍为四入七出、固定 200/100 点，未改模型、固件和 SCI。
+2. block_sdft 原位累加 DC 和 AC，满窗非块末不再先复制 cur 到 fit。机械 1～5 次投影和两通道更新使用 coder.unroll。pll_tick 直接更新状态矩阵对应行，ASSIST 关闭时跳过复核计时。未改 1 ms 节拍、判向、步长、保护及校幅。
+3. MATLAB R2023b 在 dual_esc/pll_1ms 运行 test_fixed_ref、test_window_edges(previous)、check_gate、mode2_check、test_harmonic_cost。previous 为 d7edc08 的 dual_diag/T_b0_adapt.m 原始 GBK 副本。三模式各 69200 拍，换窗、无效周期、零速重启和持续跟踪六输出逐拍一致。三模式定长 C89/C90 生成通过。MODE=3 满窗非块末的生成 C 去掉两次 9 元素复制和两路各 8 元素读出与写回，合计 50 次元素复制。块末少一次 9 元素复制，合计 41 次。此为生成源码对照，编译器可能自行优化。
+4. test_norm_rate、test_display_load 通过。test_id1_fixed 临时 Simulink 更新未返回结果。主机 GCC、LCC 因 Windows 系统 DLL 重定位错误无法启动，未取得编译后耗时。循环展开可能增加程序空间。后续核对 DSP 链接映射、满窗前后 GPIO 脉宽与中断间隔，单查 100 ms 块末和换窗重合拍，用独立测速确认 300 rpm。
 
 ## 2026-12-22 · 独立 MATLAB 主线提交与接口核对
 

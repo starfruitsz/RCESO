@@ -59,9 +59,17 @@ cfg.MERGE_NORM = true; % Combine AC scaling with the shared DC reciprocal
 cfg.B_PEN_10MS = true; % Hold only the outward b0 rate for ten 1 ms ticks
 cfg.SHARED_INV = true; % One DC reciprocal for both channels. false: direct division
 cfg.DISPLAY_10MS = true; % MODE=3 only: stagger display, not PLL or seeking
-cfg.PLL_10MS = false; % true: stagger PLL/angle updates; MU is per update
+cfg.T_ADAPT_10MS = true; % T center only: false 1 ms, true 10 ms
+cfg.B0_ADAPT_10MS = true; % b0 center only: false 1 ms, true 10 ms
+cfg.PLL_10MS = true; % true: staggered PLL every 10 ms
+params.GATE_MS = int32(100); % Input protection only. Direction gates use fixed 10 ms slots.
+cfg.gateDue = false;
 cfg.PLL_ENABLE = true; % true: phase tracking, false: fixed zero-phase reference
+CACHE_HARMONICS = true; % Reuse the active window's 5 phasors, 5120 C28x words
+cfg.SHIFT_DISPLAY = true; % Fast PLL: display slots 4/9 instead of 0/5
 params.MU       = single(0.001);    % 每拍锁相步长 rad，1 ms 时对应 1 rad/s
+cfg.DEMOD_10MS = true; % Slow PLL: read one 10 ms snapshot. False selects 10 votes.
+cfg.snapshot = false;
 params.MIN1     = single([0.005 0.0025]);    % 归一化基频响应门限
 params.MIN2     = single([0.003 0.0015]);    % 归一化倍频响应门限
 params.RMIN  = single([0.5 0.25]);      % 归一化 R 置信门限
@@ -91,12 +99,15 @@ persistent inited tick
 persistent sd_buf sd_n sd_fill
 persistent sd_re sd_im bg_re bg_im bg_k
 persistent w1_c w1_s p1_c p1_s inv_n bin_scale
+persistent basisC basisS
 persistent sum1 sum2 bg_s1 bg_s2
 % 可视化显示平滑状态（仅用于 J_delta 和 J_equ 输出，不进入 J 解调）
 persistent e12_disp j_equ_lp disp_init
 % 换速检测与冻结
 persistent T_lp freeze_cnt pll_started j_hold
+persistent gateClock y_on periodOK valid_cost gateT
 
+cfg.GATE_MS = max(int32(1),int32(params.GATE_MS)); % One tick = 1 ms
 cfg.GAMMA = params.GAMMA;
 cfg.REF_LUT = REF_LUT && all(params.CYCLES>=0 & ...
     params.CYCLES<=6 & params.CYCLES==fix(params.CYCLES));
@@ -116,12 +127,26 @@ else
             params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN);
 end
 
+cfg.snapshot = cfg.DEMOD_10MS && cfg.PLL_10MS && cfg.PLL_ENABLE && ~cfg.ASSIST;
+if cfg.snapshot
+    % Compile-time coefficients for the same 1 rad/s rotation limit.
+    cfg.K.sinMu=cfg.K.sinMu10; cfg.K.cosMu=cfg.K.cosMu10;
+end
+
 if isempty(inited)
     inited     = int32(1);
+    gateClock=int32(0); y_on=false; periodOK=false; valid_cost=false;
+    gateT=single(.2);
+    if isfinite(T),gateT=min(single(.25),max(single(.02),single(T)));end
     pll_started = false; j_hold = single(0);
     tick       = int32(0);
 
     sd_buf     = zeros(1, 256, 'single');
+    if CACHE_HARMONICS
+        % Each column is written during refill before its first read.
+        basisC=coder.nullcopy(zeros(5,256,'single'));
+        basisS=coder.nullcopy(zeros(5,256,'single'));
+    end
     n0         = int32(round(single(T) / dT));
     if EVAL_N > 0, n0 = EVAL_N; end
     if n0 < N_MIN, n0 = N_MIN; end
@@ -145,13 +170,24 @@ if isempty(inited)
     disp_init = int32(0);
 
     T_lp       = single(T);
+    if cfg.GATE_MS>1 || ~isfinite(T_lp),T_lp=gateT;end
     freeze_cnt = int32(0);
 
 end
 
 % ==================== 0. 输入类型统一与换速保护 ====================
 y_s = single(y);
-y_on = isfinite(y_s) && y_s ~= 0;
+% Sample decisions at calls 1,101,... . Numeric sanitation is not a reset.
+gateNow=cfg.GATE_MS==1 || gateClock==0;
+if cfg.GATE_MS>1
+    gateClock=gateClock+int32(1);
+    if gateClock>=cfg.GATE_MS,gateClock=int32(0);end
+end
+if gateNow
+    y_on=isfinite(y_s) && y_s~=0;
+    periodOK=isfinite(T) && T>=.02 && T<=.25;
+end
+if ~isfinite(T),T=double(gateT);end
 if ~isfinite(y_s), y_s = single(0); end
 T_s  = single(T);
 if T_s < single(0.020), T_s = single(0.020); end
@@ -161,10 +197,16 @@ tick  = tick + int32(1);
 
 % 换速保护
 T_lp = T_lp + single(0.04877) * (T_s - T_lp);
-if abs(T_s - T_lp) > single(0.05) * T_lp
-    freeze_cnt = int32(1000);
-elseif freeze_cnt > int32(0)
-    freeze_cnt = freeze_cnt - int32(1);
+if gateNow
+    % Compare against the previous sampled period too: the LP may have
+    % settled before the next gate. Keep the one-second hold in ms.
+    if abs(T_s-T_lp)>single(.05)*T_lp || ...
+            (cfg.GATE_MS>1 && abs(T_s-gateT)>single(.05)*gateT)
+        freeze_cnt=int32(1000);
+    elseif freeze_cnt>0
+        freeze_cnt=max(int32(0),freeze_cnt-cfg.GATE_MS);
+    end
+    gateT=T_s;
 end
 
 % ==================== 1. 实时 SDFT + 帕塞瓦尔全频段正交分解 ====================
@@ -173,15 +215,22 @@ end
 bg_k = bg_k + int32(1);
 periodEnd = bg_k >= sd_n;
 ck = p1_c; sk = p1_s;
-if sd_fill < sd_n || periodEnd
+refilling=sd_fill<sd_n;
+if refilling || periodEnd
     % Only the background DFT survives a rebuild or a period boundary.
     sd_buf(bg_k) = y_s;
     if sd_fill < sd_n, sd_fill = sd_fill + int32(1); end
-    for h = 1:5
+    for h = coder.unroll(1:5)
+        if CACHE_HARMONICS
+            if refilling
+                basisC(h,bg_k)=ck; basisS(h,bg_k)=sk;
+            else
+                ck=basisC(h,bg_k); sk=basisS(h,bg_k);
+            end
+        end
         bg_re(h) = bg_re(h) + y_s * ck;
         bg_im(h) = bg_im(h) + y_s * sk;
-        if h < 5
-            % z^(h+1) = z^h * z, z = exp(-j*theta). No higher-order trig.
+        if h < 5 && (~CACHE_HARMONICS || refilling)
             next_c = ck * p1_c - sk * p1_s;
             sk = sk * p1_c + ck * p1_s;
             ck = next_c;
@@ -194,12 +243,15 @@ else
     sum2 = sum2 + y_s * y_s - x_old * x_old;
     if sum2 < single(0.0), sum2 = single(0.0); end
     dy = y_s - x_old;
-    for h = 1:5
+    for h = coder.unroll(1:5)
+        if CACHE_HARMONICS
+            ck=basisC(h,bg_k); sk=basisS(h,bg_k);
+        end
         sd_re(h) = SD_R * (sd_re(h) + dy * ck);
         sd_im(h) = SD_R * (sd_im(h) + dy * sk);
         bg_re(h) = bg_re(h) + y_s * ck;
         bg_im(h) = bg_im(h) + y_s * sk;
-        if h < 5
+        if h < 5 && ~CACHE_HARMONICS
             % z^(h+1) = z^h * z, z = exp(-j*theta). No higher-order trig.
             next_c = ck * p1_c - sk * p1_s;
             sk = sk * p1_c + ck * p1_s;
@@ -237,7 +289,7 @@ if periodEnd
         bin_scale = single(2) * inv_n * inv_n;
         [w1_c,w1_s] = sdft_step(sd_n,TWO_PI,SDFT_LUT);
     end
-else
+elseif refilling || ~CACHE_HARMONICS
     next_c = p1_c * w1_c + p1_s * w1_s;
     p1_s = p1_s * w1_c - p1_c * w1_s;
     p1_c = next_c;
@@ -282,14 +334,16 @@ T_hat = double(T);
 if EN_ADAPT ~= 0
     runmode = int32(0);
     % 启动一次后，换速和转速窗重建不再打断 PLL 的时钟。
-    valid_cost = sd_fill >= sd_n && isfinite(J_raw) && J_raw >= single(0);
-    if ~y_on || ~isfinite(T) || T < 0.02 || T > 0.25
+    if gateNow
+        valid_cost=sd_fill>=sd_n && isfinite(J_raw) && J_raw>=single(0);
+    end
+    if ~y_on || ~periodOK
         pll_started = false;
         j_hold = single(0);
         if ~y_on, runmode = int32(-1); end
     elseif tick > cfg.K.startTicks
         if valid_cost
-            j_hold = J_raw;
+            if cfg.GATE_MS==1 || isfinite(J_raw),j_hold=J_raw;end
             pll_started = true;
         end
         if pll_started, runmode = MODE; end
@@ -305,7 +359,7 @@ if EN_ADAPT ~= 0
         startup=0.0;
         if ~y_on
             startup=361;
-        elseif ~isfinite(T) || T < 0.02 || T > 0.25
+        elseif ~periodOK
             startup=362;
         elseif tick <= cfg.K.startTicks
             startup=363;
@@ -327,24 +381,28 @@ end
 function [Tcmd,bCmd,bErr,tErr] = dual_pll(J,Tnom,b0,mode,cfg,ref)
 coder.inline('always');
 % Direct block SDFT, selectable phase tracking interval.
-persistent z n last timer refC refS lastDeg phaseTick
+persistent z n last timer refC refS lastDeg phaseTick savedFit savedInv
 if isempty(n)
+    savedFit=zeros(1+numel(ref),1,'single'); savedInv=single(0);
     lastDeg=single([360 360]); phaseTick=int32(0);
     timer=zeros(2,1,'int32');
-    z=zeros(2,8,'single'); n=int32(0); last=int32(0);
+    % 9: PLL signed votes, 10: elapsed samples, 11: held gradient sign or center votes,
+    % 12: sampled gate code. Each row has independent voting windows.
+    z=zeros(2,12,'single');
+    n=int32(0); last=int32(0);
     refC=ones(1,2,'single'); refS=zeros(1,2,'single');
 end
 j=single(J); t=single(Tnom); m=int32(0);
 if mode==1 || mode==2 || mode==3, m=int32(mode); end
 if mode==-1, z(1,1)=single(0); end % Reset only the T center on invalid speed.
-if ~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25)
+if cfg.GATE_MS==1 && (~isfinite(j) || j<0 || ~isfinite(t) || t<single(.02) || t>single(.25))
     m=int32(0);
 end
 reset=(last~=m || m==0);
 if reset
     lastDeg(:)=single(360); phaseTick=int32(0);
     timer(:)=int32(0);
-    z(:,2:8)=single(0); z(:,3)=single(1); n=int32(0);
+    z(:,2:end)=single(0); z(:,3)=single(1); n=int32(0);
     refC(:)=single(1); refS(:)=single(0);
     if m==1 || m==3, z(1,2)=single(1); end
     if m==2 || m==3, z(2,2)=single(1); end
@@ -369,9 +427,7 @@ if m>0
         ref(off+1:off+4)=[s;c;single(2)*s*c;c*c-s*s];
         v=z(i,1)+cfg.A1(i)*s;
         % Positive timer counts 1X-only ticks. Negative timer fills a fresh 2X window.
-        if ~cfg.ASSIST
-            timer(i)=int32(0);
-        elseif timer(i)>=cfg.K.recheckTicks
+        if cfg.ASSIST && timer(i)>=cfg.K.recheckTicks
             timer(i)=-cfg.N;
         end
         if ~cfg.ASSIST || z(i,2)~=2 || timer(i)<0
@@ -379,45 +435,62 @@ if m>0
         end
         cmd(i)=min(cfg.OUT_MAX(i),max(cfg.OUT_MIN(i),v));
     end
-    [fit,ready,edge]=block_sdft(j,ref,reset);
+    % 2X history must always accumulate. Only interpolate it when read.
+    need2x=phaseTick==0 || phaseTick==5 || cfg.PLL_10MS || cfg.T_ADAPT_10MS || cfg.B0_ADAPT_10MS;
+    readNow=~cfg.snapshot || phaseTick==0;
+    [fit,ready,edge]=block_sdft(j,ref,reset,need2x,readNow);
     if m==1,phaseDeg(2)=single(365);elseif m==2,phaseDeg(1)=single(365);end
     if ready
-        invDC=single(0);
-        % fit(1) stays in DC units for validation and the original floor.
-        if cfg.SHARED_INV && cfg.MERGE_NORM
-            invDC=single(.0002)/max(fit(1),single(1e-10));
-        else
-            fit(2:end)=fit(2:end)*single(.0002);
-            if cfg.SHARED_INV
-                invDC=single(1)/max(fit(1),single(1e-10));
+        if readNow
+            invDC=single(0);
+            % fit(1) stays in DC units for validation and the original floor.
+            if cfg.SHARED_INV && cfg.MERGE_NORM
+                invDC=single(.0002)/max(fit(1),single(1e-10));
+            else
+                fit(2:end)=fit(2:end)*single(.0002);
+                if cfg.SHARED_INV
+                    invDC=single(1)/max(fit(1),single(1e-10));
+                end
             end
+            if cfg.snapshot
+                savedFit=fit; savedInv=invDC;
+            end
+        else
+            % The b0 gate uses the same window as T, five ticks later.
+            fit=savedFit; invDC=savedInv;
         end
-        % Keep ASSIST switching and loss-of-lock checks at full rate.
+        % PLL rotation and gate evaluation have separate schedules.
         slow=cfg.PLL_10MS && cfg.PLL_ENABLE && ~cfg.ASSIST;
         slowDisplay=slow || (m==3 && cfg.DISPLAY_10MS);
-        for i=1:2
+        % Fixed channel indices let Coder specialize T and b0 state updates.
+        for i=coder.unroll(1:2)
             if z(i,2)==0, continue; end
+            cfg.gateDue=phaseTick==int32(5*(i-1)); % T at 0, b0 at 5, even with fast PLL.
             if numel(ref)==4, k=2; else, k=2+(i-1)*4; end
             tracking=z(i,2)==2;
-            checking=timer(i)<0;
+            checking=cfg.ASSIST && timer(i)<0;
             seek=cfg.SEEK && ~checking;
             held=single(360);
-            if slowDisplay && phaseTick~=int32(5*(i-1))
+            displaySlot=int32(5*(i-1));
+            if cfg.SHIFT_DISPLAY && ~slow
+                displaySlot=displaySlot+int32(4);
+            end
+            if slowDisplay && phaseTick~=displaySlot
                 held=lastDeg(i);
             end
             % Rechecks always use full-rate phase tracking.
-            [z(i,:),phaseDeg(i),statusCode]=pll_tick(z(i,:),fit(k:k+3),fit(1),edge,cfg,i,seek,invDC,held,slow);
+            [z,phaseDeg(i),statusCode]=pll_tick(z,fit(k:k+3),fit(1),edge,cfg,i,seek,invDC,held,slow,phaseTick);
             lastDeg(i)=phaseDeg(i);
             if checking
                 statusCode=single(379);
                 timer(i)=timer(i)+int32(1);
                 if timer(i)==0
                     % Reacquire from fresh 1X/2X data; discard old quadrant only.
-                    z(i,2)=single(3); z(i,5:7)=single(0);
+                    z(i,2)=single(3); z(i,5:7)=single(0); z(i,12)=single(0);
                 end
             elseif cfg.ASSIST && tracking && z(i,2)==2
                 timer(i)=timer(i)+int32(1);
-            else
+            elseif cfg.ASSIST
                 timer(i)=int32(0);
             end
             if m==1
@@ -426,10 +499,8 @@ if m>0
                 phaseDeg(1)=statusCode;
             end
         end
-        if slowDisplay
-            phaseTick=phaseTick+int32(1);
-            if phaseTick==10, phaseTick=int32(0); end
-        end
+        phaseTick=phaseTick+int32(1);
+        if phaseTick==10, phaseTick=int32(0); end
     end
     n=n+int32(1);
     if cfg.REF_RECURSIVE
@@ -442,7 +513,7 @@ Tcmd=double(t*(single(1)+cmd(1)));
 bCmd=double(b0)*double(single(1)+cmd(2));
 end
 
-function [fit,ready,edge]=block_sdft(j,ref,reset)
+function [fit,ready,edge]=block_sdft(j,ref,reset,need2x,readNow)
 % Direct J and J*reference sums. 100 complete blocks, 100 ticks each.
 % Intra-block interpolation expires a fraction of the oldest block.
 persistent hist col tick filled cur total rebuilt
@@ -454,26 +525,54 @@ if reset
     col=int32(1); tick=int32(0); filled=int32(0);
     cur(:)=single(0); total(:)=single(0); rebuilt(:)=single(0);
 end
-cur=cur+[j;j*ref];
+% Accumulate in place, without constructing a DC+AC temporary vector.
+cur(1)=cur(1)+j;
+for k=coder.unroll(1:numel(ref))
+    cur(k+1)=cur(k+1)+j*ref(k);
+end
 tick=tick+int32(1);
 edge=tick==100;
 if edge
-    hist(:,col)=cur;
+    for k=coder.unroll(1:numel(cur))
+        hist(k,col)=cur(k);
+        total(k)=rebuilt(k)+cur(k);
+        cur(k)=single(0); rebuilt(k)=single(0);
+    end
     col=col+int32(1); if col>100,col=int32(1);end
     if filled<100,filled=filled+int32(1);end
-    total=rebuilt+cur;
-    cur(:)=single(0); rebuilt(:)=single(0); tick=int32(0);
+    tick=int32(0);
     sums=total;
 else
-    sums=cur;
     if filled>=99
         slot=col+tick; if slot>100,slot=slot-int32(100);end
-        rebuilt=rebuilt+hist(:,slot);
-        if filled==100
-            % k new samples replace k/100 of the original oldest block.
-            fraction=single(tick)*single(.01);
-            sums=total+cur-fraction*hist(:,col);
+        for k=coder.unroll(1:numel(cur))
+            rebuilt(k)=rebuilt(k)+hist(k,slot);
         end
+    end
+    if ~readNow
+        % History and drift-free rebuild above still run every millisecond.
+        ready=filled==100;
+        fit=zeros(size(cur),'single');
+        return
+    end
+    if filled==100
+        % k new samples replace k/100 of the original oldest block.
+        fraction=single(tick)*single(.01);
+        % Write each slot exactly once; 2X slots are zero when unused.
+        sums=coder.nullcopy(zeros(size(cur),'single'));
+        sums(1)=total(1)+cur(1)-fraction*hist(1,col);
+        for k=coder.unroll(2:4:numel(ref))
+            sums(k)=total(k)+cur(k)-fraction*hist(k,col);
+            sums(k+1)=total(k+1)+cur(k+1)-fraction*hist(k+1,col);
+            if need2x
+                sums(k+2)=total(k+2)+cur(k+2)-fraction*hist(k+2,col);
+                sums(k+3)=total(k+3)+cur(k+3)-fraction*hist(k+3,col);
+            else
+                sums(k+2)=single(0); sums(k+3)=single(0);
+            end
+        end
+    else
+        sums=cur;
     end
 end
 ready=filled==100;
@@ -481,136 +580,241 @@ fit=sums; % AC terms are scaled by the caller only when ready.
 fit(1)=sums(1)*single(.0001);
 end
 
-function [r,deg,statusCode]=pll_tick(r,v,dc,edge,cfg,i,seek,invDC,held,slow)
+function [r,deg,statusCode]=pll_tick(r,v,dc,edge,cfg,i,seek,invDC,held,slow,phaseTick)
 coder.inline('always');
 % r: center, mode, C, S, reference sign, consecutive direction, good ticks, rounding residual
-deg=single(360); dcOK=isfinite(dc) && dc>single(1e-10);
+% Update the full state in place. Standalone gate tests supply a single row.
+row=i;
+if size(r,1)==1, row=1; end
+deg=single(360);
+sampled=nargin>=11;
+evaluate=true;
+if sampled,evaluate=cfg.gateDue;end
 if nargin<10, slow=false; end
 if nargin==6
     % Standalone gate tests use the original six-argument entry point.
     seek=cfg.SEEK; invDC=single(0); held=single(360);
 end
-if invDC>0
-    v=v*invDC;
-else
-    v=v/max(dc,single(1e-10));
+slowCenter=false;
+if nargin>=11
+    slowCenter=(i==1 && cfg.T_ADAPT_10MS) || (i==2 && cfg.B0_ADAPT_10MS);
 end
-X=v(1); Y=v(2); U=v(3); V=v(4);
-xx=X*X; yy=Y*Y; a=xx+yy; b=U*U+V*V;
-C=r(3); S=r(4);
-% Display decimation alone never skips PLL rotation. Invalid input returns
-% 360 immediately, so the first valid sample always refreshes both paths.
-showAngle=held==single(360);
-refresh=showAngle || ~slow;
-if cfg.PLL_ENABLE && refresh
-    u=X*C-Y*S;
-    q=X*S+Y*C;
-else
-    u=X;
-    q=Y;
-end
-valid=dcOK && all(isfinite(v));
-good=valid && a>cfg.K.min1Sq(i);
-statusCode=single(366);
-if valid,statusCode=single(367);end
-fundOK=good;
-dual=r(2)~=2;
-confirmed=true;
-if dual || ~cfg.ASSIST
-    if good,statusCode=single(368);end
-    good=good && b>cfg.K.min2Sq(i);
-    if good
-        statusCode=single(369);
-        P=(xx-yy)*U+single(2)*X*Y*V;
-        [good,signR]=direction_gate(P,a,b,cfg.RMIN(i),cfg.K.rminSq(i),cfg.SQRT_OPT);
-        if good
-            if signR~=r(5) && (r(2)==2 || r(2)==4)
-                dual=true; r(2)=single(3); r(6:7)=single(0);
-            end
-            r(5)=signR;
-        end
-    end
-end
-if ~good
-    r(2)=single(3);r(5:7)=single(0);
-    if i~=2 || ~fundOK,return;end
-    % Fundamental alone gives phase modulo 180 deg only. Stay in dual mode.
-    confirmed=false;
-    sigma=single(1);
-    if u<0,sigma=single(-1);end
-else
-    sigma=r(5);
-end
-if good,statusCode=single(370);end
-w=sigma*u;
-if ~showAngle
+snapshot=false;
+if sampled,snapshot=cfg.snapshot;end
+if snapshot && ~evaluate
+    % Between PLL slots only maintain the 1 ms center clock and status.
     deg=held;
-elseif cfg.ATAN2_APPROX
-    deg=atan2_approx_deg(sigma*q,w);
+    gateCode=r(row,12);
+    statusCode=gateCode;
+    if gateCode==0,statusCode=single(365);end
+    if gateCode==0,return;end
+    if edge && (gateCode==370 || (i==2 && gateCode>=368))
+        r(row,3:4)=normalize_pll(r(row,3:4),cfg.SQRT_OPT);
+    end
+    if gateCode~=370,return;end
+    capturing=r(row,2)~=4;
+    if capturing,statusCode=single(377);end
+    confirmed=~capturing;
+    gradSign=r(row,11); % Same pre-rotation gradient until the next read.
 else
-    deg=atan2(sigma*q,w)*single(180/pi);
-end
-% Mode 4 keeps 2X active with an already confirmed direction.
-% Only fresh capture uses the confirmation counter.
-capturing = r(2)==1 || r(2)==3;
-if dual
-    if capturing && i==2 && confirmed
-        if r(6)~=sigma,r(6)=sigma;r(7)=single(0);end
-        r(7)=min(single(50),r(7)+single(1));
-        confirmed=r(7)>=single(50);
-        if ~confirmed,statusCode=single(377);end
+    if invDC>0
+        v=v*invDC;
+    else
+        v=v/max(dc,single(1e-10));
     end
-    if confirmed
-        if capturing
-            r(2)=single(4);
-            r(6:7)=single(0);
+    X=v(1); Y=v(2); U=v(3); V=v(4);
+    C=r(row,3); S=r(row,4);
+    showAngle=held==single(360);
+    dual=r(row,2)~=2;
+    confirmed=true;
+    if evaluate
+        gateCode=single(366);
+        if isfinite(dc) && dc>single(1e-10) && all(isfinite(v))
+            gateCode=single(367);
+            xx=X*X; yy=Y*Y; a=xx+yy;
+            if a>cfg.K.min1Sq(i)
+                gateCode=single(370);
+                if dual || ~cfg.ASSIST
+                    b=U*U+V*V;
+                    gateCode=single(368);
+                    if b>cfg.K.min2Sq(i)
+                        gateCode=single(369);
+                        P=(xx-yy)*U+single(2)*X*Y*V;
+                        [accepted,signR]=direction_gate(P,a,b,cfg.RMIN(i),cfg.K.rminSq(i),cfg.SQRT_OPT);
+                        if accepted
+                            gateCode=single(370);
+                            % A new PLL polarity does not reverse or reset a captured center.
+                        r(row,5)=signR;
+                        end
+                    end
+                end
+            end
         end
-        if cfg.ASSIST && w>0 && abs(q)<cfg.TAN_EXIT*w
-            r(2)=single(2);
+        if sampled
+            r(row,12)=gateCode;
+        end
+    else
+        gateCode=r(row,12);
+        if gateCode==0 % Waiting for the first scheduled observation.
+            statusCode=single(365);
+            return
         end
     end
-elseif cfg.ASSIST && (w<=0 || abs(q)>=cfg.TAN_LOST*w)
-    r(2)=single(4);
-    if i==2,statusCode=single(378);end
-end
-% Eq.70: rotate on scheduled valid samples, including capture.
-if cfg.PLL_ENABLE
-    if refresh
-        d=-sigma*sign(q);
+    good=gateCode==370; fundOK=gateCode>=368;
+    statusCode=gateCode;
+    if ~good
+        r(row,2)=single(3);r(row,5:7)=single(0);
+        if i~=2 || ~fundOK
+            if slow,r(row,9:10)=single(0);end
+            return
+        end
+        % Fundamental alone gives phase modulo 180 deg only. Stay in dual mode.
+        confirmed=false;
+        sigma=single(1);
+    else
+        sigma=r(row,5);
+    end
+    % Only PLL votes use the 1X/2X projection.
+    voteSign=sigma;
+    if slow && good && ~evaluate && (dual || ~cfg.ASSIST)
+        voteSign=direction_sign((X*X-Y*Y)*U+single(2)*X*Y*V);
+    end
+    u=X; q=Y;
+    if cfg.PLL_ENABLE
+        q=X*S+Y*C;
+        u=X*C-Y*S;
+    end
+    % J is demodulated against sine (X) and cosine (Y). Use its signed
+    % in-phase component before the PLL step, never sigma*u or abs(u).
+    gradSign=direction_sign(u);
+    if snapshot,r(row,11)=gradSign;end
+    phaseSign=sigma;
+    if slow,phaseSign=voteSign;end
+    if ~good
+        % b0 can track modulo 180 degrees from the fundamental alone.
+        phaseSign=single(1);
+        if u<0,phaseSign=single(-1);end
+    end
+    w=phaseSign*u;
+    if ~showAngle
+        deg=held;
+    elseif cfg.ATAN2_APPROX
+        deg=atan2_approx_deg(phaseSign*q,w);
+    else
+        deg=atan2(phaseSign*q,w)*single(180/pi);
+    end
+    % Mode 4 keeps 2X active with an already confirmed direction.
+    % Only fresh capture uses the confirmation counter.
+    capturing = r(row,2)==1 || r(row,2)==3;
+    if dual
+        if capturing && i==2 && confirmed
+            if r(row,6)~=sigma,r(row,6)=sigma;r(row,7)=single(0);end
+            if sampled
+                % Six observations spaced 10 ms apart span 50 ms.
+                confirmed=evaluate && r(row,7)>=single(50);
+                if evaluate,r(row,7)=min(single(50),r(row,7)+single(10));end
+            else
+                r(row,7)=min(single(50),r(row,7)+single(1));
+                confirmed=r(row,7)>=single(50);
+            end
+            if ~confirmed,statusCode=single(377);end
+        end
+        if confirmed
+            if capturing
+                r(row,2)=single(4);
+                r(row,6:7)=single(0);
+            end
+            if evaluate && cfg.ASSIST && w>0 && abs(q)<cfg.TAN_EXIT*w
+                r(row,2)=single(2);
+            end
+        end
+    elseif evaluate && cfg.ASSIST && (w<=0 || abs(q)>=cfg.TAN_LOST*w)
+        r(row,2)=single(4);
+        if i==2,statusCode=single(378);end
+    end
+    % Eq.70: rotate on scheduled valid samples, including capture.
+    if cfg.PLL_ENABLE
+        if slow && ~snapshot
+            % The sign of the vote balance decides one MU step, never its size.
+            r(row,9)=r(row,9)-direction_sign(phaseSign*q);
+            r(row,10)=r(row,10)+single(1);
+            d=single(0);
+            if phaseTick==int32(5*(i-1))
+                if r(row,10)==10,d=direction_sign(r(row,9));end
+                r(row,9:10)=single(0);
+            end
+        else
+            d=-phaseSign*sign(q);
+        end
         if d~=0
             ds=d*cfg.K.sinMu;
-            r(3)=cfg.K.cosMu*C-ds*S;
-            r(4)=cfg.K.cosMu*S+ds*C;
+            r(row,3)=cfg.K.cosMu*C-ds*S;
+            r(row,4)=cfg.K.cosMu*S+ds*C;
         end
+        if edge,r(row,3:4)=normalize_pll(r(row,3:4),cfg.SQRT_OPT);end
     end
-    if edge,r(3:4)=normalize_pll(r(3:4),cfg.SQRT_OPT);end
 end
-% Require 200 valid ticks, then integrate every millisecond.
+% Count elapsed milliseconds under the held decision, not gate calls.
 if ~confirmed || capturing,return;end
 if statusCode~=378,statusCode=single(371);end
 if ~seek,statusCode=single(372);end
 if ~seek
-    r(6:7)=single(0);
+    r(row,6:7)=single(0);
 else
-    if sigma~=r(6),r(6)=sigma;r(7)=single(0);end
+    if snapshot || ~slowCenter
+        if gradSign~=r(row,6),r(row,6)=gradSign;r(row,7)=single(0);end
+        if gradSign==0,return;end
+    end
     % A new streak after reset, invalid data, reversal or a gate must
     % recompute the rate before applying the first accepted increment.
-    newRun=r(7)<single(200);
-    r(7)=min(single(200),r(7)+single(1));
-    if r(7)>=200
-        oldCenter=r(1);
+    newRun=r(row,7)<single(200);
+    ticks=single(1);
+    direction=-gradSign;
+    if slowCenter
+        r(row,7)=min(single(209),r(row,7)+single(1));
+        slot=int32(2+5*(i-1));
+        if snapshot
+            % Use the held in-phase gradient on the staggered center slot.
+            if r(row,7)<200,return;end
+            statusCode=single(373);
+            if phaseTick~=slot,return;end
+        else
+            % Full-rate demodulation: each vote uses the signed J gradient.
+            if phaseTick==slot+int32(1) || r(row,7)==1
+                r(row,11)=gradSign;
+            else
+                r(row,11)=r(row,11)+gradSign;
+            end
+            if r(row,7)>=200 && statusCode~=378,statusCode=single(373);end
+            if phaseTick~=slot || r(row,7)<10,return;end
+            majority=direction_sign(r(row,11));
+            r(row,11)=single(0);
+            if majority==0
+                r(row,6:7)=single(0);
+                return
+            end
+            if r(row,6)~=0 && majority~=r(row,6),r(row,7)=single(10);end
+            r(row,6)=majority;
+            if r(row,7)<200,return;end
+            direction=-majority;
+        end
+        ticks=r(row,7)-single(199);
+    else
+        r(row,7)=min(single(200),r(row,7)+single(1));
+    end
+    if r(row,7)>=200
+        oldCenter=r(row,1);
         % Compensated single-precision addition, discard residual at limits.
         rate=cfg.GAMMA(i);
-        direction=-r(6);
         if i==2 && cfg.B_PEN_EN
-            rate=b_outward_rate(r(1),direction,rate,cfg.K.bMin,cfg.B_PEN_K,newRun,cfg.B_PEN_10MS);
+            rate=b_outward_rate(r(row,1),direction,rate,cfg.K.bMin,cfg.B_PEN_K,newRun,cfg.B_PEN_10MS && ~slowCenter);
         end
-        inc=rate*cfg.DT*direction-r(8);
-        candidate=r(1)+inc;
-        r(8)=(candidate-r(1))-inc;
-        if candidate>=cfg.DMAX(i) || candidate<=cfg.DMIN(i),r(8)=single(0);end
-        r(1)=min(cfg.DMAX(i),max(cfg.DMIN(i),candidate));
-        statusCode=single(375)+sign(r(1)-oldCenter);
+        inc=rate*(cfg.DT*ticks)*direction-r(row,8);
+        candidate=r(row,1)+inc;
+        r(row,8)=(candidate-r(row,1))-inc;
+        if candidate>=cfg.DMAX(i) || candidate<=cfg.DMIN(i),r(row,8)=single(0);end
+        r(row,1)=min(cfg.DMAX(i),max(cfg.DMIN(i),candidate));
+        statusCode=single(375)+sign(r(row,1)-oldCenter);
     end
 end
 end
@@ -649,6 +853,13 @@ else
         c=c.*gain; s=s.*gain;
     end
 end
+end
+
+function vote=direction_sign(x)
+% A zero projection abstains. Positive and negative samples have equal weight.
+coder.inline('always');
+vote=single(0);
+if x>0,vote=single(1);elseif x<0,vote=single(-1);end
 end
 
 function [good,sigma] = direction_gate(P,a,b,rmin,rminSq,useOpt)
@@ -705,6 +916,7 @@ function k = fixed_params(mu,min1,min2,dt,recheck,bMax,bMin,startup,eRef,cycles,
 % Fixed for the lifetime of this controller. Preserve single precision.
 k.cosMu = cos(mu);
 k.sinMu = sin(mu);
+k.sinMu10=sin(mu*single(10)); k.cosMu10=cos(mu*single(10));
 % Phase increments evaluated in double, rounded once to single.
 step = (2*pi/10000)*double(cycles);
 k.refCos = single(cos(step));

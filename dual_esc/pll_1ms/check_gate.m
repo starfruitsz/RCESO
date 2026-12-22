@@ -13,8 +13,9 @@ tmp=tempname;mkdir(tmp);addpath(tmp);
 cleanup=onCleanup(@()remove_probe(tmp));
 fid=fopen(fullfile(tmp,'gate_probe.m'),'w');fwrite(fid,unicode2native(s,'GBK'));fclose(fid);
 rehash
-D=zeros(22000,8); yphase=0;
-for k=1:22000
+gate=str2double(regexp(s,'params[.]GATE_MS = int32[(]([0-9]+)[)]','tokens','once'));
+D=zeros(ceil(22000/gate)*gate,8); yphase=0;
+for k=1:size(D,1)
  T=.2;
  if k>=8501 && k<10001,T=.19;end
  if k>=16101 && k<18101,T=.18;end
@@ -26,12 +27,14 @@ for k=1:22000
 end
 assert(all(D(5001:end,1)==mod((1:17000)',10000)))
 assert(~any(D(1:14999,4)) && all(D(15000:end,4)))
-mask=D(:,5)>0 | D(:,6)>0;mask(1:15000)=false;
+% Refill inhibits updates when observed by the input gate.
+refill=D(1+gate*floor((0:size(D,1)-1)'/gate),5)>0;
+mask=refill | D(:,6)>0;mask(1:15000)=false;
 assert(any(D(15001:end,5)) && any(D(15001:end,6)) && any(D(15001:end,7)))
 assert(~any(D(mask,7)))
 chg=[0;sum(abs(diff(D(:,2:3))),2)];
 assert(~any(chg(mask)))
-dj=[0;diff(D(:,8))];assert(~any(dj(D(:,5)>0)))
+dj=[0;diff(D(:,8))];assert(~any(dj(refill)))
 [~,eb,~,~,b,et,d]=gate_probe(0,200000,.2);
 assert(d(1)==0 && ~d(4) && eb==360 && et==360)
 assert(d(2)==0 && d(3)==D(end,3) && d(3)~=0)

@@ -6,6 +6,9 @@ scratch = tempname;
 mkdir(scratch);
 addpath(scratch);
 cleanup = onCleanup(@()finish(scratch));
+gate=str2double(regexp(src,'params[.]GATE_MS = int32[(]([0-9]+)[)]','tokens','once'));
+stop=1+ceil(25000/gate)*gate;
+restart=stop+gate+9999;
 for mode = 1:3
     s = strrep(src,'MODE       = int32(2);',sprintf('MODE       = int32(%d);',mode));
     s = regexprep(s,'cfg.PLL_10MS = (true|false);','cfg.PLL_10MS = false;');
@@ -18,7 +21,7 @@ for mode = 1:3
     for k = 1:size(A,1)
         p = 2*pi*(k-5001)/10000;
         y = 300+4*sin(2*pi*k/200)*sqrt(1+.15*(sin(3*p)+sin(6*p)+sin(5*p)+sin(10*p)));
-        if k==25001, y=0; end
+        if k==stop, y=0; end
         [A(k,1),A(k,2),A(k,3),A(k,4),A(k,5),A(k,6)] = fast_phase(y,300000,.2);
         [B(k,1),B(k,2),B(k,3),B(k,4),B(k,5),B(k,6)] = slow_phase(y,300000,.2);
     end
@@ -31,14 +34,14 @@ for mode = 1:3
         assert(isequal(A(:,j)==360,B(:,j)==360))
         valid = abs(B(:,j))<=180;
         assert(nnz(valid)>1000 && any(A(valid,j)~=B(valid,j)))
-        assert(all(~valid(25001:35000)))
+        assert(all(~valid(stop:(restart-1))))
         changes = find(diff(B(:,j))~=0 & valid(1:end-1) & valid(2:end));
-        phase = 5*(j==2);
+        phase = 5*(j==2)+4*contains(src,'cfg.SHIFT_DISPLAY = true;');
         scheduled = changes+1;
         assert(isequal(B(scheduled,j),A(scheduled,j)))
-        assert(isequal(A([15000 35001],j),B([15000 35001],j)))
-        assert(all(mod(changes(changes<25000)+1-15000,10)==phase))
-        assert(all(mod(changes(changes>35000)+1-35001,10)==phase))
+        assert(isequal(A([15000 restart],j),B([15000 restart],j)))
+        assert(all(mod(changes(changes<stop-1)+1-15000,10)==phase))
+        assert(all(mod(changes(changes>(restart-1))+1-restart,10)==phase))
     end
     fprintf('PASS MODE=%d: control, cost, validity, status, 10 ms phase schedule\n',mode)
 end
