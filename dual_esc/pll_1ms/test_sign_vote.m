@@ -12,6 +12,8 @@ cfg.T_ADAPT_10MS=true;cfg.B0_ADAPT_10MS=true;
 cfg.GATE_MS=int32(100);cfg.gateDue=false;cfg.snapshot=false;
 cfg.GAMMA=single([.0005 .05]);cfg.DT=single(.001);
 cfg.DMIN=single([-.1 -.5]);cfg.DMAX=single([.1 5]);cfg.B_PEN_EN=false;
+cfg.GRAD_PROP=true;cfg.G_DEAD=single([0.015 0.008]);
+cfg.K.gradInvSpan=single(1)./max(single([0.100 0.080])-cfg.G_DEAD,single(1e-6));
 for folder={fileparts(fileparts(base)),base,fullfile(base,'bench'),...
         fullfile(base,'dual_diag'),fullfile(base,'mode2_diag')}
     fid=fopen(fullfile(folder{1},'T_b0_adapt.m'),'rb');

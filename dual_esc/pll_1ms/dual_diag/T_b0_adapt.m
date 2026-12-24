@@ -37,6 +37,9 @@ params.GAMMA    = single([     0.0005,    0.0500 ]); % T、b0 每秒最大变化率
 cfg.B_PEN_EN = true;           % 仅 b0 中心远离初值时减小步长
 cfg.B_PEN_K  = single(1.0);    % 衰减分母 1 + K * delta_b^2
 params.B_GMIN   = single(0.0005); % 最小速率 /s，受 GAMMA(2) 上限约束
+cfg.GRAD_PROP = true;          % true: 带死区比例饱和梯度，抑制极限环；false: 纯符号定速
+params.G_DEAD = single([0.015, 0.008]); % 归一化同相梯度死区 |u|<=G_DEAD 时保持中心
+params.G_SAT  = single([0.100, 0.080]); % 归一化同相梯度饱和点 |u|>=G_SAT 时取满速率
 cfg.DT       = dT;
 cfg.DMIN     = single([     -0.100,    -0.500 ]); % delta 中心下限
 cfg.DMAX     = single([      0.100,     5.000 ]); % delta 中心上限
@@ -114,17 +117,18 @@ cfg.REF_LUT = REF_LUT && all(params.CYCLES>=0 & ...
 cfg.CYCLES = params.CYCLES;
 cfg.LUT_STEPS = uint16(params.CYCLES); % Only used for integer cycles 0..6
 cfg.RMIN = params.RMIN;
+cfg.G_DEAD = params.G_DEAD;
 % Cache only in interpreted MATLAB. Generated code uses compile-time values.
 persistent cachedParams
 if coder.target('MATLAB')
     if isempty(cachedParams)
         cachedParams = fixed_params(params.MU,params.MIN1,params.MIN2,dT, ...
-            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN);
+            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN,params.G_DEAD,params.G_SAT);
     end
     cfg.K = cachedParams;
 else
     cfg.K = coder.const(@fixed_params,params.MU,params.MIN1,params.MIN2,dT, ...
-            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN);
+            params.RECHECK_S,params.GAMMA(2),params.B_GMIN,ED_T0,E_REF,params.CYCLES,params.RMIN,params.G_DEAD,params.G_SAT);
 end
 
 cfg.snapshot = cfg.DEMOD_10MS && cfg.PLL_10MS && cfg.PLL_ENABLE && ~cfg.ASSIST;
@@ -386,7 +390,7 @@ if isempty(n)
     savedFit=zeros(1+numel(ref),1,'single'); savedInv=single(0);
     lastDeg=single([360 360]); phaseTick=int32(0);
     timer=zeros(2,1,'int32');
-    % 9: PLL signed votes, 10: elapsed samples, 11: held gradient sign or center votes,
+    % 9: PLL signed votes, 10: elapsed samples, 11: held gradient scale or center votes,
     % 12: sampled gate code. Each row has independent voting windows.
     z=zeros(2,12,'single');
     n=int32(0); last=int32(0);
@@ -615,7 +619,9 @@ if snapshot && ~evaluate
     capturing=r(row,2)~=4;
     if capturing,statusCode=single(377);end
     confirmed=~capturing;
-    gradSign=r(row,11); % Same pre-rotation gradient until the next read.
+    gradVal=r(row,11); % Same pre-rotation gradient until the next read.
+    gradSign=direction_sign(gradVal);
+    gradScale=abs(gradVal);
 else
     if invDC>0
         v=v*invDC;
@@ -686,8 +692,10 @@ else
     end
     % J is demodulated against sine (X) and cosine (Y). Use its signed
     % in-phase component before the PLL step, never sigma*u or abs(u).
-    gradSign=direction_sign(u);
-    if snapshot,r(row,11)=gradSign;end
+    gradVal=grad_response(u,cfg.G_DEAD(i),cfg.K.gradInvSpan(i),cfg.GRAD_PROP);
+    gradSign=direction_sign(gradVal);
+    gradScale=abs(gradVal);
+    if snapshot,r(row,11)=gradVal;end
     phaseSign=sigma;
     if slow,phaseSign=voteSign;end
     if ~good
@@ -809,7 +817,7 @@ else
         if i==2 && cfg.B_PEN_EN
             rate=b_outward_rate(r(row,1),direction,rate,cfg.K.bMin,cfg.B_PEN_K,newRun,cfg.B_PEN_10MS && ~slowCenter);
         end
-        inc=rate*(cfg.DT*ticks)*direction-r(row,8);
+        inc=rate*(cfg.DT*ticks)*(direction*gradScale)-r(row,8);
         candidate=r(row,1)+inc;
         r(row,8)=(candidate-r(row,1))-inc;
         if candidate>=cfg.DMAX(i) || candidate<=cfg.DMIN(i),r(row,8)=single(0);end
@@ -862,6 +870,21 @@ vote=single(0);
 if x>0,vote=single(1);elseif x<0,vote=single(-1);end
 end
 
+function g=grad_response(u,gDead,invSpan,useProp)
+% Signed normalized gradient in [-1,1]: deadband + linear ramp + saturation.
+coder.inline('always');
+s=direction_sign(u);
+if ~useProp || s==0
+    g=s; return
+end
+au=abs(u);
+if au<=gDead
+    g=single(0);
+else
+    g=s*min(single(1),(au-gDead)*invSpan);
+end
+end
+
 function [good,sigma] = direction_gate(P,a,b,rmin,rminSq,useOpt)
 % The original ratio is P/(a*sqrt(b)), with a,b strictly positive.
 % In the optimized path compare its square and take the numerator sign.
@@ -912,7 +935,7 @@ if x<0,deg=single(180)-deg;end
 if y<0,deg=-deg;end
 end
 
-function k = fixed_params(mu,min1,min2,dt,recheck,bMax,bMin,startup,eRef,cycles,rmin)
+function k = fixed_params(mu,min1,min2,dt,recheck,bMax,bMin,startup,eRef,cycles,rmin,gDead,gSat)
 % Fixed for the lifetime of this controller. Preserve single precision.
 k.cosMu = cos(mu);
 k.sinMu = sin(mu);
@@ -928,6 +951,7 @@ k.startTicks = int32(round(startup / dt));
 k.recheckTicks = max(int32(1),int32(round(recheck / dt)));
 k.bMin = min(bMax,bMin);
 k.eRef = max(eRef,single(1e-12));
+k.gradInvSpan = single(1) ./ max(gSat - gDead, single(1e-6));
 end
 
 function [c,s] = sdft_step(n,twoPi,useTable)

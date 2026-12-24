@@ -47,6 +47,8 @@ v=single([0 0 0 0; .001 0 0 0;.1 0 .001 0;.1 0 0 .1]);
 cfg.MU=single(.001);cfg.TAN_EXIT=single(tand(60));cfg.TAN_LOST=single(tand(75));cfg.SEEK=true;
 cfg.K.min1Sq=cfg.MIN1.^2;cfg.K.min2Sq=cfg.MIN2.^2;cfg.K.rminSq=cfg.RMIN.*cfg.RMIN;
 cfg.K.cosMu=cos(cfg.MU);cfg.K.sinMu=sin(cfg.MU);
+cfg.GRAD_PROP=true;cfg.G_DEAD=single([0.015 0.008]);
+cfg.K.gradInvSpan=single(1)./max(single([0.100 0.080])-cfg.G_DEAD,single(1e-6));
 for i=1:4
  [~,deg,c]=gate_status(single([0 1 1 0 0 0 0 0]),v(i,:)',single(i>1),false,cfg,2);
  assert((deg==360)==(i<=2) && c==365+i)

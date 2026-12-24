@@ -1,10 +1,12 @@
 # RCESO 更新日志｜所有协作者和 Agent 开工前必读
 
-**最后更新 2026-12-22 · 当前主线为转速 y 驱动的 T 与 b₀ 双通道锁相寻优。** 这份日志接替按日期新建的交接文件。先读当前状态和最近记录，再查历史依据。本文首版按工作区源码、试验统计和仿真输出回填，日期指工作阶段。
+**最后更新 2026-12-24 · 当前主线为转速 y 驱动的 T 与 b₀ 双通道锁相寻优。** 这份日志接替按日期新建的交接文件。先读当前状态和最近记录，再查历史依据。本文首版按工作区源码、试验统计和仿真输出回填，日期指工作阶段。
 
 ## 当前状态与接续入口
 
-- **梯度寻优** [中心方向](dual_esc/pll_1ms/bench/T_b0_adapt.m#L734) 取 −sign(XC−YS)。已捕获后单独翻转 PLL 极性不重置中心计时。门控和捕获条件保留。见[验证](dual_esc/pll_1ms/test_sign_vote.m)。
+- **算法报告** [17 页 PDF](output/pdf/RCESO_ESC/RCESO_ESC.pdf) 和 [TeX 与复现包](output/pdf/RCESO_ESC/RCESO_ESC_source.zip) 采用当前独立版。整机稳定性为条件结论。
+
+- **梯度寻优** [中心方向](dual_esc/pll_1ms/bench/T_b0_adapt.m#L749) 默认启用 `cfg.GRAD_PROP=true`（带死区比例饱和梯度，`params.G_DEAD=[0.015, 0.008]`、`params.G_SAT=[0.100, 0.080]`），目标是抑制 `PLL_L_1` 双通道 `27.2 s` 继电极限环；设 `false` 恢复纯符号定速 −sign(XC−YS)。已捕获后单独翻转 PLL 极性不重置中心计时。门控和捕获条件保留。见[比例梯度测试](dual_esc/pll_1ms/test_grad_prop.m)与[投票验证](dual_esc/pll_1ms/test_sign_vote.m)。
 
 - **10 ms 解调提取与锁相** [板端参数版](dual_esc/pll_1ms/bench/T_b0_adapt.m#L62) 及另外四份独立入口均默认每 1 ms 累加，每 10 ms 提取。两路判向与锁相在 0、5 拍，中心积分在 2、7 拍。原 −σ 版本的运算统计仅作历史参考。板端周期和稳态误差待测。
 
@@ -49,6 +51,28 @@
 - **发布范围** 在 a532a10 上发布非对称步长与水床惩罚、两档 SLX、诊断源码、四组复现脚本、图表和 D 组回归数据。历史段落中的其他试验目录、板端和上位机工程、原始记录与本机缓存未随此版本发布。
 - **验证范围** MATLAB R2023b 离线检查和闭环仿真通过。本次独立源码仅做离线回归和临时模型更新，尚未实测 DSP 耗时、内存余量及板端闭环表现。下述 TM1_0、T_M2_0 为此前 100 ms 中心更新版本的数据。
 - **下一步** 同步采集控制中断入口间隔、执行时长及独立测速，核实满窗后转速反馈和 Iq_ref 同时抬升的原因。保留原始直流偏差，去均值数据仅用于分析波动。
+
+## 2026-12-24 · 发布比例梯度版、算法报告及复现包
+
+- 基于 54874d3 同步五份独立 MATLAB 入口、配套测试和说明。默认启用带死区的比例饱和梯度，保留三入六出和 10 ms 错峰调度。两档 SLX 与固件未随本次更新。
+- [算法报告](output/pdf/RCESO_ESC/RCESO_ESC.pdf) 和 [复现包](output/pdf/RCESO_ESC/RCESO_ESC_source.zip) 对应 12 月 22 日回归版本。发布前校验 ZIP 完整性，包内 16 份 MATLAB 文件与工作区逐字节一致。运行命令和五组计数数据见包内 README 与 counts.csv。
+- 离线回放的平均浮点四则减少 28.06%。实际 DSP 耗时、稳态偏差和极限环抑制效果仍需台架验证。
+
+## 2026-12-22 · 双通道自适应推导、条件稳定性与运算量报告（本地）
+
+- 以 54874d3 加本地比例死区版为准，归档五份独立函数、回归脚本、TeX 和计数程序。报告位于 output/pdf/RCESO_ESC/。未改算法、参数、模型及接口。
+- 对照内环和旧模型接口，推导五阶代价、双频解调、PLL 捕获带、投影下降与闭环充分条件。XeLaTeX 编译 17 页并逐页渲染检查。
+- MATLAB R2023b 回归与固定尺寸生成通过。按源码包 README 运行 generate_c、run.py 和 summarize.py，五组各 45000 拍插桩前后输出一致。第 16001–25000 拍默认浮点四则均值 172.535，三路 1 ms 为 239.835，降低 28.06%。
+- 成果仅本地生成。后续需核对烧录版本、测试中断峰值与均值偏差、辨识梯度误差和整机闭环稳定条件。
+
+## 2026-12-22 · 五份独立入口改为带死区比例饱和梯度以抑制极限环（本地）
+
+1. 基于 `origin/main`（`54874d3`），保留工作区既有未提交改动。根据 `PLL_L_1.mldatx` 诊断（`BOTH_PLL_0` 中 `J_equ`、`T_c`、`b0_c` 同频锁定在 `27.2 s` 极限环，单路 `TONLY`/`B0ONLY` 无极限环），仅修改五份独立 GBK 编码 `T_b0_adapt.m`（根目录、`pll_1ms`、`bench`、`dual_diag`、`mode2_diag`），保持三入六出、原 CRLF/LF 行尾、Simulink `.slx` 和固件不动。
+2. 新增 `cfg.GRAD_PROP=true`、`params.G_DEAD=single([0.015, 0.008])`（高于 `MIN1=[0.005, 0.0025]` 约 3 倍）和 `params.G_SAT=single([0.100, 0.080])`。在 `fixed_params` 中预计算 `k.gradInvSpan = single(1)./max(gSat-gDead, single(1e-6))`，运行时无新增除法或开方。新增内联函数 `grad_response(u,gDead,invSpan,useProp)`：`\|u\|<=G_DEAD` 时输出 `0` 并重置 200 ms 确认计时（保持中心），`(G_DEAD, G_SAT)` 内线性缩放至 `[0,1]`，`\|u\|>=G_SAT` 时饱和为 `±1`（满速率 `GAMMA`）。`GRAD_PROP=false` 严格回退原纯符号定速。
+3. 复用 `z` 第 11 列（无新增持久状态、不改变矩阵尺寸）：`snapshot` 模式下保存带符号比例值 `gradVal ∈ [-1, 1]` 供第 2/7 拍复用；非 `snapshot` 慢中心投票仍按 `gradSign` 等权投票。比例系数 `gradScale` 在 `b_outward_rate` 之后乘入积分增量 `inc=rate*(cfg.DT*ticks)*(direction*gradScale)-r(row,8)`，不污染 10 ms 外移衰减缓存 `saved`。同步更新 `dual_esc/pll_1ms/README.md` 与 `dual_diag/README.md`。
+4. 新增 `dual_esc/pll_1ms/test_grad_prop.m`（覆盖五份入口的死区保持、中点 0.5 线性缩放与 `r(row,11)` 跨拍保持、饱和区与 `GRAD_PROP=false` 一致性、`GRAD_PROP=false` 死区内旧行为等价、`b0` 外移衰减隔离）；更新 `test_sign_vote.m`、`mode2_check.m` 补齐新 `cfg` 字段；`test_norm_rate.m` 第 60 行改为允许 `GRAD_PROP=true` 下 `MERGE_NORM` 在线性过渡区引入的 `<=1e-6` 相对差（实测 `T_hat` 差为 0，`MODE=2/3` 下 `b0hat` 仅 4/38000 拍差 `5.960e-08`，即 1 个 `single` ULP）。
+5. MATLAB R2023b 在 `dual_esc/pll_1ms` 执行 `test_grad_prop; test_sign_vote; test_snapshot; test_gate_period; test_adapt_period; check_gate; mode2_check; test_norm_rate; test_pll_load; test_display_load; test_fixed_ref(true,true); test_fixed_ref` 全部通过（含三种 `MODE` 快慢档共 6 组定长 C89/C90 代码生成）。
+6. 尚未上板实测与推送；`G_DEAD`/`G_SAT` 默认值为物理与延迟简化模型估算。下一步在台架复测 `BOTH_PLL_0`，核对 `J_equ`/`T_c`/`b0_c` 的 `27.2 s` 极限环是否消除、稳态 `1×/2×` 波动与收敛速度，并按实际噪声水平微调 `G_DEAD`/`G_SAT`。
 
 ## 2026-12-22 · 同步独立 MATLAB 梯度寻优和 10 ms 调度至 GitHub main
 
